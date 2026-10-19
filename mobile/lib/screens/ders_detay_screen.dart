@@ -1,0 +1,213 @@
+import 'package:flutter/material.dart';
+
+import '../models/models.dart';
+import '../theme/app_theme.dart';
+import '../widgets/nar_widgets.dart';
+import 'kiosk_screen.dart';
+
+enum _Gorunum { bugun, tarih, tumu }
+
+/// 2 · Ders detayı — /attendance/{id}, /attendance/{id}/date, /attendance/course/{id}/all,
+/// DELETE /attendance/{yoklamaId}, DELETE /courses/{id}.
+class DersDetayScreen extends StatefulWidget {
+  const DersDetayScreen({super.key, required this.ders});
+
+  final Ders ders;
+
+  @override
+  State<DersDetayScreen> createState() => _DersDetayScreenState();
+}
+
+class _DersDetayScreenState extends State<DersDetayScreen> {
+  _Gorunum _gorunum = _Gorunum.bugun;
+  DateTime _tarih = DateTime.now();
+  List<YoklamaKaydi>? _liste;
+  Object? _hata;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _yukle());
+  }
+
+  Future<void> _yukle() async {
+    setState(() {
+      _liste = null;
+      _hata = null;
+    });
+    final api = apiOf(context);
+    final id = widget.ders.dersId;
+    try {
+      final l = switch (_gorunum) {
+        _Gorunum.bugun => await api.bugunkuYoklama(id),
+        _Gorunum.tarih => await api.tarihtekiYoklama(id, _tarih),
+        _Gorunum.tumu => await api.dersGecmisi(id),
+      };
+      l.sort((a, b) => b.tarih.compareTo(a.tarih));
+      if (mounted) setState(() => _liste = l);
+    } catch (e) {
+      if (mounted) setState(() => _hata = e);
+    }
+  }
+
+  Future<void> _gorunumSec(_Gorunum g) async {
+    if (g == _Gorunum.tarih) {
+      final t = await showDatePicker(
+        context: context,
+        initialDate: _tarih,
+        firstDate: DateTime(2024),
+        lastDate: DateTime.now(),
+      );
+      if (t == null) return;
+      _tarih = t;
+    }
+    setState(() => _gorunum = g);
+    _yukle();
+  }
+
+  Future<void> _kayitSil(YoklamaKaydi k) async {
+    if (!await onayla(context, 'Kaydı sil', '${k.adSoyad} için ${tarihOrta(k.tarih)} yoklaması silinsin mi?')) return;
+    if (!mounted) return;
+    try {
+      await apiOf(context).yoklamaSil(k.yoklamaId);
+      _yukle();
+    } catch (e) {
+      if (mounted) hataGoster(context, e);
+    }
+  }
+
+  Future<void> _dersSil() async {
+    if (!await onayla(context, 'Dersi sil', '${widget.ders.dersKodu} silinsin mi? Bu işlem geri alınamaz.')) return;
+    if (!mounted) return;
+    try {
+      await apiOf(context).dersSil(widget.ders.dersId);
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      // Yoklaması olan ders foreign key yüzünden silinemeyebilir.
+      if (mounted) hataGoster(context, 'Ders silinemedi: $e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.nar;
+    final baslik = switch (_gorunum) {
+      _Gorunum.bugun => '${tarihOrta(DateTime.now())} · katılanlar',
+      _Gorunum.tarih => '${tarihOrta(_tarih)} · katılanlar',
+      _Gorunum.tumu => 'Tüm kayıtlar',
+    };
+
+    return Scaffold(
+      body: Column(children: [
+        NarHeader(
+          padding: const EdgeInsets.fromLTRB(12, 16, 12, 20),
+          gap: 6,
+          children: [
+            GeriSatiri(
+              sag: IconButton(
+                tooltip: 'Dersi sil',
+                onPressed: _dersSil,
+                icon: Icon(Icons.delete_outline, color: c.headerMuted),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(widget.ders.dersKodu, style: NarText.mono(13, color: c.headerAccent)),
+                const SizedBox(height: 6),
+                Text(widget.ders.dersAdi, style: NarText.display(30, color: c.headerText)),
+              ]),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 12, 8, 0),
+              child: Material(
+                color: c.brightButton,
+                borderRadius: BorderRadius.circular(20),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(20),
+                  onTap: () async {
+                    await Navigator.push(context, MaterialPageRoute(builder: (_) => KioskScreen(ders: widget.ders)));
+                    if (_gorunum == _Gorunum.bugun) _yukle();
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Row(children: [
+                      Container(
+                        width: 48,
+                        height: 48,
+                        decoration: BoxDecoration(color: const Color(0x2EFFFFFF), borderRadius: BorderRadius.circular(14)),
+                        child: const Icon(Icons.center_focus_strong_outlined, color: Colors.white, size: 26),
+                      ),
+                      const SizedBox(width: 14),
+                      const Expanded(
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Text('Yoklamayı başlat', style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w600)),
+                          SizedBox(height: 2),
+                          Text('Kamera açılır, öğrenciler sırayla okutur', style: TextStyle(color: Colors.white, fontSize: 13)),
+                        ]),
+                      ),
+                      const Icon(Icons.chevron_right, color: Colors.white),
+                    ]),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
+          child: Parcali<_Gorunum>(
+            secenekler: const {_Gorunum.bugun: 'Bugün', _Gorunum.tarih: 'Tarih seç', _Gorunum.tumu: 'Tüm geçmiş'},
+            secili: _gorunum,
+            onSec: _gorunumSec,
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 8),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.baseline, textBaseline: TextBaseline.alphabetic, children: [
+            Expanded(child: Text(baslik, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: c.text))),
+            Text(_liste?.length.toString() ?? '', style: NarText.display(22, color: c.accent)),
+          ]),
+        ),
+        Expanded(
+          child: _hata != null
+              ? BosDurum(metin: _hata.toString(), hata: true, onTekrar: _yukle)
+              : _liste == null
+                  ? Center(child: CircularProgressIndicator(color: c.accent))
+                  : _liste!.isEmpty
+                      ? const BosDurum(metin: 'Bu görünümde yoklama kaydı yok.')
+                      : ListView.separated(
+                          padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+                          itemCount: _liste!.length,
+                          separatorBuilder: (_, __) => Divider(height: 1, color: c.line),
+                          itemBuilder: (_, i) {
+                            final k = _liste![i];
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              child: Row(children: [
+                                Avatar(k.bas),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                    Text(k.adSoyad, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: c.text)),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      _gorunum == _Gorunum.tumu ? '${k.ogrenciNo} · ${tarihOrta(k.tarih)}' : k.ogrenciNo,
+                                      style: NarText.mono(12, color: c.muted),
+                                    ),
+                                  ]),
+                                ),
+                                IconButton(
+                                  tooltip: 'Hatalı kaydı sil',
+                                  onPressed: () => _kayitSil(k),
+                                  icon: Icon(Icons.close, size: 20, color: c.muted),
+                                ),
+                              ]),
+                            );
+                          },
+                        ),
+        ),
+      ]),
+    );
+  }
+}

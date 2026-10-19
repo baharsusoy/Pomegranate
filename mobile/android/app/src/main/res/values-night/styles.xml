@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Acilis: bordo zemin + nar (Flutter ilk kareyi cizene kadar) -->
+    <style name="LaunchTheme" parent="@android:style/Theme.Light.NoTitleBar">
+        <item name="android:windowBackground">@drawable/launch_background</item>
+    </style>
+    <!-- Flutter calisirken arkadaki pencere rengi: beyaz parlama olmasin diye bordo -->
+    <style name="NormalTheme" parent="@android:style/Theme.Light.NoTitleBar">
+        <item name="android:windowBackground">@color/nar_bordo</item>
+    </style>
+</resources>

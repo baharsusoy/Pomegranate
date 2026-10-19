@@ -1,0 +1,135 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import '../models/models.dart';
+
+class ApiException implements Exception {
+  ApiException(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
+
+/// Spring Boot `YoklamaController` (/api) için istemci. 14 endpoint'in hepsi burada.
+class ApiClient {
+  ApiClient(this.baseUrl);
+
+  /// Örn. http://192.168.1.24:8080
+  final String baseUrl;
+
+  static const _timeout = Duration(seconds: 8);
+  static const _json = {'Content-Type': 'application/json; charset=utf-8'};
+
+  Uri _u(String path, [Map<String, String>? q]) => Uri.parse('$baseUrl/api$path').replace(queryParameters: q);
+
+  Future<dynamic> _send(Future<http.Response> Function() f) async {
+    final http.Response r;
+    try {
+      r = await f().timeout(_timeout);
+    } on TimeoutException {
+      throw ApiException('Sunucu yanıt vermedi ($baseUrl)');
+    } catch (e) {
+      throw ApiException('Sunucuya bağlanılamadı ($baseUrl)');
+    }
+    final body = r.bodyBytes.isEmpty ? null : jsonDecode(utf8.decode(r.bodyBytes));
+    if (r.statusCode >= 400) {
+      final msg = body is Map && body['message'] != null ? body['message'].toString() : 'Hata ${r.statusCode}';
+      throw ApiException(msg);
+    }
+    if (body is Map && body['status'] == 'error') {
+      throw ApiException((body['message'] ?? 'Bilinmeyen hata').toString());
+    }
+    return body;
+  }
+
+  // ---------- Dersler ----------
+  Future<List<Ders>> dersler() async {
+    final b = await _send(() => http.get(_u('/courses')));
+    return (b as List).map((e) => Ders.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  Future<Ders> dersEkle(String kod, String ad) async {
+    final b = await _send(() => http.post(_u('/courses'), headers: _json, body: jsonEncode({'dersKodu': kod, 'dersAdi': ad})));
+    return Ders.fromJson((b as Map)['data'] as Map<String, dynamic>);
+  }
+
+  /// Not: Yoklama kaydı olan ders backend'de foreign key yüzünden silinemeyebilir;
+  /// o durumda backend'in mesajı [ApiException] olarak döner.
+  Future<void> dersSil(int dersId) => _send(() => http.delete(_u('/courses/$dersId')));
+
+  // ---------- Öğrenciler ----------
+  Future<List<Ogrenci>> ogrenciler() async {
+    final b = await _send(() => http.get(_u('/students')));
+    return (b as List).map((e) => Ogrenci.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  Future<Ogrenci> ogrenci(String no) async {
+    final b = await _send(() => http.get(_u('/students/${Uri.encodeComponent(no)}')));
+    return Ogrenci.fromJson(b as Map<String, dynamic>);
+  }
+
+  Future<Ogrenci> ogrenciKaydet(String no, String adSoyad, YuzVektoru yuz) async {
+    final b = await _send(() => http.post(_u('/students/enroll'),
+        headers: _json, body: jsonEncode({'ogrenciNo': no, 'adSoyad': adSoyad, 'yuzFotoBase64': yuz.toJsonString()})));
+    return Ogrenci.fromJson((b as Map)['data'] as Map<String, dynamic>);
+  }
+
+  Future<Ogrenci> ogrenciGuncelle(String no, {String? adSoyad, YuzVektoru? yuz}) async {
+    final b = await _send(() => http.put(_u('/students/${Uri.encodeComponent(no)}'),
+        headers: _json,
+        body: jsonEncode({
+          if (adSoyad != null) 'adSoyad': adSoyad,
+          if (yuz != null) 'yuzFotoBase64': yuz.toJsonString(),
+        })));
+    return Ogrenci.fromJson((b as Map)['data'] as Map<String, dynamic>);
+  }
+
+  /// Backend silmeyi ogrenciNo değil ogrenciId ile yapıyor.
+  Future<void> ogrenciSil(int ogrenciId) => _send(() => http.delete(_u('/students/$ogrenciId')));
+
+  // ---------- Yoklama ----------
+  Future<TaramaSonucu> yoklamaAl(int dersId, String ogrenciNo) async {
+    final b = await _send(() =>
+        http.post(_u('/attendance/scan'), headers: _json, body: jsonEncode({'dersId': dersId, 'ogrenciNo': ogrenciNo}))) as Map;
+    final durum = b['status'] == 'ignored' ? TaramaDurumu.ignored : TaramaDurumu.success;
+    return TaramaSonucu(durum, (b['message'] ?? '').toString(), ad: b['studentName'] as String?);
+  }
+
+  Future<List<YoklamaKaydi>> _liste(Uri u) async {
+    final b = await _send(() => http.get(u));
+    return (b as List).map((e) => YoklamaKaydi.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  Future<List<YoklamaKaydi>> bugunkuYoklama(int dersId) => _liste(_u('/attendance/$dersId'));
+
+  Future<List<YoklamaKaydi>> tarihtekiYoklama(int dersId, DateTime t) =>
+      _liste(_u('/attendance/$dersId/date', {'tarih': isoTarih(t)}));
+
+  Future<List<YoklamaKaydi>> dersGecmisi(int dersId) => _liste(_u('/attendance/course/$dersId/all'));
+
+  Future<List<YoklamaKaydi>> ogrenciGecmisi(String no) =>
+      _liste(_u('/attendance/student/${Uri.encodeComponent(no)}'));
+
+  Future<void> yoklamaSil(int yoklamaId) => _send(() => http.delete(_u('/attendance/$yoklamaId')));
+
+  // ---------- Bağlantı testi ----------
+  /// Spring Actuator `/actuator/health`. Gecikmeyi ms olarak döndürür.
+  Future<int> ping() async {
+    final sw = Stopwatch()..start();
+    try {
+      final r = await http.get(Uri.parse('$baseUrl/actuator/health')).timeout(_timeout);
+      if (r.statusCode >= 400) {
+        await dersler(); // actuator kapalıysa yedek test
+      }
+    } on TimeoutException {
+      throw ApiException('Sunucu yanıt vermedi');
+    } on ApiException {
+      rethrow;
+    } catch (_) {
+      throw ApiException('Sunucuya bağlanılamadı');
+    }
+    return sw.elapsedMilliseconds;
+  }
+}

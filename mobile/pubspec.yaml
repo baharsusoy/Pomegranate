@@ -1,0 +1,34 @@
+name: pomegranate_mobile
+description: Pomegranate — yüz tanımalı yoklama (öğretmen / kiosk uygulaması)
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+
+  http: ^1.2.2
+  shared_preferences: ^2.3.2
+  google_fonts: ^9.0.0
+
+  # Yüz tanıma hattı
+  camera: ^0.12.1
+  google_mlkit_face_detection: ^0.15.1
+  tflite_flutter: ^0.12.1
+  image: ^4.2.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/models/
+    - assets/images/

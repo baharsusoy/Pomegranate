@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Logodaki bordo zemin -->
+    <color name="nar_bordo">#2B0711</color>
+    <color name="ic_launcher_background">#2B0711</color>
+</resources>
