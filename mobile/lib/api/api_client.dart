@@ -6,8 +6,11 @@ import 'package:http/http.dart' as http;
 import '../models/models.dart';
 
 class ApiException implements Exception {
-  ApiException(this.message);
+  ApiException(this.message, {this.baglanti = false});
   final String message;
+
+  /// true: sunucuya hiç ulaşılamadı (ağ/zaman aşımı). false: sunucu bir hata döndürdü.
+  final bool baglanti;
   @override
   String toString() => message;
 }
@@ -29,9 +32,9 @@ class ApiClient {
     try {
       r = await f().timeout(_timeout);
     } on TimeoutException {
-      throw ApiException('Sunucu yanıt vermedi ($baseUrl)');
+      throw ApiException('Sunucu yanıt vermedi ($baseUrl)', baglanti: true);
     } catch (e) {
-      throw ApiException('Sunucuya bağlanılamadı ($baseUrl)');
+      throw ApiException('Sunucuya bağlanılamadı ($baseUrl)', baglanti: true);
     }
     final body = r.bodyBytes.isEmpty ? null : jsonDecode(utf8.decode(r.bodyBytes));
     if (r.statusCode >= 400) {
@@ -58,6 +61,17 @@ class ApiClient {
   /// Not: Yoklama kaydı olan ders backend'de foreign key yüzünden silinemeyebilir;
   /// o durumda backend'in mesajı [ApiException] olarak döner.
   Future<void> dersSil(int dersId) => _send(() => http.delete(_u('/courses/$dersId')));
+
+  /// Dersi, önce tüm yoklama kayıtlarını silerek siler (backend'deki foreign key
+  /// hatasına takılmamak için). Silinen yoklama sayısını döner.
+  Future<int> dersSilTumuyle(int dersId) async {
+    final kayitlar = await dersGecmisi(dersId);
+    for (final k in kayitlar) {
+      await yoklamaSil(k.yoklamaId);
+    }
+    await dersSil(dersId);
+    return kayitlar.length;
+  }
 
   // ---------- Öğrenciler ----------
   Future<List<Ogrenci>> ogrenciler() async {
@@ -88,6 +102,16 @@ class ApiClient {
 
   /// Backend silmeyi ogrenciNo değil ogrenciId ile yapıyor.
   Future<void> ogrenciSil(int ogrenciId) => _send(() => http.delete(_u('/students/$ogrenciId')));
+
+  /// Öğrenciyi, önce tüm yoklama kayıtlarını silerek siler. Silinen yoklama sayısını döner.
+  Future<int> ogrenciSilTumuyle(Ogrenci o) async {
+    final kayitlar = await ogrenciGecmisi(o.ogrenciNo);
+    for (final k in kayitlar) {
+      await yoklamaSil(k.yoklamaId);
+    }
+    await ogrenciSil(o.ogrenciId);
+    return kayitlar.length;
+  }
 
   // ---------- Yoklama ----------
   Future<TaramaSonucu> yoklamaAl(int dersId, String ogrenciNo) async {

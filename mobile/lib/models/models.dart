@@ -36,6 +36,14 @@ class Ogrenci {
         yuzVeri: j['ogrenciYuzVeri'] as String?,
       );
 
+  /// Telefondaki önbellek için (backend ile aynı alan adları).
+  Map<String, dynamic> toJson() => {
+        'ogrenciId': ogrenciId,
+        'ogrenciNo': ogrenciNo,
+        'ogrenciAdSoyad': adSoyad,
+        'ogrenciYuzVeri': yuzVeri,
+      };
+
   String get bas => basHarfler(adSoyad);
 
   YuzVektoru? get vektor => YuzVektoru.tryParse(yuzVeri);
@@ -81,7 +89,7 @@ class TaramaSonucu {
   final String? ad;
 }
 
-/// Yüz verisi: 3 açıdan çıkarılmış, L2-normalize edilmiş embedding'ler.
+/// Yüz verisi: L2-normalize edilmiş embedding'ler (yeni kayıtlarda 1 düz kare; eski kayıtlarda 3 açı olabilir).
 /// Backend'e `yuzFotoBase64` alanında bu JSON gönderilir; ham fotoğraf yok.
 class YuzVektoru {
   YuzVektoru(this.vektorler);

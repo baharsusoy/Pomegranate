@@ -1,12 +1,14 @@
 import 'package:flutter/material.dart';
 
 import '../api/api_client.dart';
+import '../kuyruk.dart';
+import '../models/models.dart';
 import '../settings.dart';
 import '../theme/app_theme.dart';
 import '../widgets/nar_widgets.dart';
 
 /// 7 · Ayarlar — sunucu adresi, bağlantı testi (/actuator/health), eşleşme eşiği,
-/// yüz verilerini yenile (GET /students) ve tema (varsayılan Hibrit).
+/// yüz verilerini yenile (GET /students), canlılık kontrolü, çevrimdışı kuyruk ve tema (varsayılan Hibrit).
 class AyarlarScreen extends StatefulWidget {
   const AyarlarScreen({super.key});
 
@@ -22,9 +24,30 @@ class _AyarlarScreenState extends State<AyarlarScreen> {
   int? _vektorSayisi;
   DateTime? _sonEsitleme;
   bool _yenileniyor = false;
+  bool _kuyrukGonderiliyor = false;
+  final _kuyruk = YoklamaKuyrugu.instance;
+
+  @override
+  void initState() {
+    super.initState();
+    _kuyruk.addListener(_kuyrukDegisti);
+  }
+
+  void _kuyrukDegisti() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _kuyruguGonder() async {
+    setState(() => _kuyrukGonderiliyor = true);
+    final (g, kalan) = await _kuyruk.gonder(apiOf(context));
+    if (!mounted) return;
+    setState(() => _kuyrukGonderiliyor = false);
+    bilgiGoster(context, kalan == 0 ? '$g yoklama gönderildi' : '$g gönderildi, $kalan hâlâ bekliyor (bağlantı yok)');
+  }
 
   @override
   void dispose() {
+    _kuyruk.removeListener(_kuyrukDegisti);
     _url.dispose();
     super.dispose();
   }
@@ -57,6 +80,8 @@ class _AyarlarScreenState extends State<AyarlarScreen> {
     setState(() => _yenileniyor = true);
     try {
       final l = await apiOf(context).ogrenciler();
+      await _kuyruk.ogrencileriSakla(l); // çevrimdışı kiosk için
+      if (!mounted) return;
       setState(() {
         _vektorSayisi = l.where((o) => o.vektor != null).length;
         _sonEsitleme = DateTime.now();
@@ -193,6 +218,36 @@ class _AyarlarScreenState extends State<AyarlarScreen> {
               ),
             ]),
           ),
+          const SizedBox(height: 4),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: s.canlilik,
+            onChanged: (v) => s.canlilik = v,
+            activeThumbColor: c.accent,
+            title: Text('Canlılık kontrolü', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: c.text)),
+            subtitle: Text(
+              'Tanınan öğrenciden gözlerini kısaca kapatıp açması istenir. Fotoğrafla kandırmayı önler, yoklamayı biraz yavaşlatır.',
+              style: TextStyle(fontSize: 12, color: c.muted),
+            ),
+          ),
+          const SizedBox(height: 22),
+          Divider(height: 1, color: c.line),
+          const SizedBox(height: 22),
+          const BolumBasligi('Çevrimdışı yoklama'),
+          const SizedBox(height: 10),
+          _KuyrukKarti(
+            bugunku: _kuyruk.bugunku.length,
+            gunuGecmis: _kuyruk.gunuGecmis.length,
+            onbellek: _kuyruk.onbellekZamani,
+            gonderiliyor: _kuyrukGonderiliyor,
+            onGonder: _kuyruguGonder,
+            onEskileriSil: () async {
+              if (await onayla(context, 'Gönderilemeyenleri sil',
+                  'Günü geçtiği için gönderilemeyen ${_kuyruk.gunuGecmis.length} yoklama silinsin mi? Bunları ders detayından elle eklemen gerekir.')) {
+                await _kuyruk.gunuGecmisleriSil();
+              }
+            },
+          ),
           const SizedBox(height: 22),
           Divider(height: 1, color: c.line),
           const SizedBox(height: 22),
@@ -205,6 +260,75 @@ class _AyarlarScreenState extends State<AyarlarScreen> {
           ),
         ]),
       ),
+    ]);
+  }
+}
+
+class _KuyrukKarti extends StatelessWidget {
+  const _KuyrukKarti({
+    required this.bugunku,
+    required this.gunuGecmis,
+    required this.onbellek,
+    required this.gonderiliyor,
+    required this.onGonder,
+    required this.onEskileriSil,
+  });
+
+  final int bugunku, gunuGecmis;
+  final DateTime? onbellek;
+  final bool gonderiliyor;
+  final VoidCallback onGonder, onEskileriSil;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.nar;
+    final saat = onbellek == null
+        ? 'Yüz verileri henüz telefona alınmadı'
+        : 'Yüz verileri telefonda · ${tarihOrta(onbellek!)} ${onbellek!.hour.toString().padLeft(2, '0')}:${onbellek!.minute.toString().padLeft(2, '0')}';
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Text(
+        'Sunucuya ulaşılamazsa kiosk yine tanır; yoklamalar telefonda bekler ve bağlantı gelince aynı gün içinde gönderilir.',
+        style: TextStyle(fontSize: 13, height: 1.4, color: c.muted),
+      ),
+      const SizedBox(height: 10),
+      Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        decoration: BoxDecoration(color: c.chip, borderRadius: BorderRadius.circular(16)),
+        child: Row(children: [
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(
+                bugunku == 0 ? 'Bekleyen yoklama yok' : '$bugunku yoklama gönderilmeyi bekliyor',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: c.text),
+              ),
+              const SizedBox(height: 2),
+              Text(saat, style: TextStyle(fontSize: 12, color: c.muted)),
+            ]),
+          ),
+          if (bugunku > 0)
+            TextButton(
+              onPressed: gonderiliyor ? null : onGonder,
+              child: Text(gonderiliyor ? 'Gönderiliyor…' : 'Şimdi gönder',
+                  style: TextStyle(color: c.accent, fontWeight: FontWeight.w600)),
+            ),
+        ]),
+      ),
+      if (gunuGecmis > 0) ...[
+        const SizedBox(height: 8),
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(color: c.errBg, borderRadius: BorderRadius.circular(12)),
+          child: Row(children: [
+            Expanded(
+              child: Text(
+                '$gunuGecmis yoklama günü geçtiği için gönderilemedi (sunucu tarihi bugüne yazardı).',
+                style: TextStyle(fontSize: 13, color: c.err),
+              ),
+            ),
+            TextButton(onPressed: onEskileriSil, child: Text('Sil', style: TextStyle(color: c.err, fontWeight: FontWeight.w600))),
+          ]),
+        ),
+      ],
     ]);
   }
 }

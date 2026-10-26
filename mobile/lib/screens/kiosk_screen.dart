@@ -4,17 +4,22 @@ import 'dart:io';
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 
+import '../api/api_client.dart';
 import '../face/face_service.dart';
+import '../kuyruk.dart';
 import '../models/models.dart';
 import '../settings.dart';
 import '../theme/app_theme.dart';
 import '../widgets/nar_widgets.dart';
 import 'ogrenci_secici.dart';
 
-enum _Durum { hazirlaniyor, bekliyor, tanindi, zaten, taninmadi, hata }
+enum _Durum { hazirlaniyor, bekliyor, canlilik, tanindi, kuyrukta, zaten, taninmadi, hata }
 
 /// 3 · Yoklama (kiosk) — kamera sürekli açık; yüz telefonda eşleştirilir,
 /// sonra POST /attendance/scan {dersId, ogrenciNo}. "success" → VAR, "ignored" → zaten alındı.
+/// Ayarlar'da açıksa önce canlılık kontrolü (gözlerini kapatıp aç) yapılır.
+/// Sunucuya ulaşılamazsa yoklama telefonda kuyruğa alınır ve bağlantı gelince gönderilir;
+/// öğrenci vektörleri de önbellekten okunur, yani kiosk internetsiz de tanımaya devam eder.
 class KioskScreen extends StatefulWidget {
   const KioskScreen({super.key, required this.ders});
 
@@ -38,6 +43,8 @@ class _KioskScreenState extends State<KioskScreen> {
   bool _calisiyor = true;
   bool _mesgul = false;
   final Map<String, DateTime> _sonOkunan = {};
+  bool _cevrimdisi = false;
+  final _kuyruk = YoklamaKuyrugu.instance;
 
   @override
   void initState() {
@@ -56,25 +63,39 @@ class _KioskScreenState extends State<KioskScreen> {
     final api = apiOf(context);
     // Öğrenci vektörleri ve bugünkü sayı
     try {
-      final o = await api.ogrenciler();
-      final b = await api.bugunkuYoklama(widget.ders.dersId);
+      final (o, onbellekten) = await _kuyruk.ogrencilerOnbellekli(api);
       _ogrenciler = o;
-      _sayi = b.length;
+      _cevrimdisi = onbellekten;
     } catch (e) {
-      _ayarla(_Durum.hata, 'Sunucuya ulaşılamadı', e.toString());
+      _ayarla(_Durum.hata, 'Sunucuya ulaşılamadı', 'Önbellekte de öğrenci yok: $e');
       return;
     }
+    try {
+      final b = await api.bugunkuYoklama(widget.ders.dersId);
+      _sayi = b.length;
+    } catch (_) {
+      _cevrimdisi = true;
+    }
+    if (_kuyruk.bugunku.isNotEmpty) {
+      final (gonderilen, _) = await _kuyruk.gonder(api);
+      if (gonderilen > 0 && !_cevrimdisi) {
+        try {
+          _sayi = (await api.bugunkuYoklama(widget.ders.dersId)).length;
+        } catch (_) {}
+      }
+    }
+    _sayi += _kuyruk.bekleyenSayisi(widget.ders.dersId);
     // Yüz modeli (yoksa B planı: listeden seç)
     try {
       _yuz = await FaceService.instance();
     } catch (_) {
       _ayarla(_Durum.hata, 'Yüz modeli yüklenemedi', 'Listeden seçerek devam edebilirsin');
     }
-    // Kamera — varsayılan ön kamera (telefon öğrenciye dönük kiosk)
+    // Kamera — varsayılan arka kamera (hoca telefonu öğrenciye tutar)
     try {
       _kameralar = await availableCameras();
-      final on = _kameralar.where((k) => k.lensDirection == CameraLensDirection.front);
-      await _kameraAc(on.isNotEmpty ? on.first : _kameralar.first);
+      final arka = _kameralar.where((k) => k.lensDirection == CameraLensDirection.back);
+      await _kameraAc(arka.isNotEmpty ? arka.first : _kameralar.first);
     } catch (e) {
       _ayarla(_Durum.hata, 'Kamera açılamadı', e.toString());
       return;
@@ -129,8 +150,12 @@ class _KioskScreenState extends State<KioskScreen> {
       }
       try {
         final foto = await k.takePicture();
-        final okuma = await _yuz!.oku(foto.path);
-        unawaited(File(foto.path).delete().then((_) {}, onError: (_) {}));
+        final YuzOkuma okuma;
+        try {
+          okuma = await _yuz!.oku(foto.path);
+        } finally {
+          unawaited(File(foto.path).delete().then((_) {}, onError: (_) {})); // fotoğraf hiçbir durumda kalmaz
+        }
         if (!mounted) return;
 
         final esik = AppScope.read(context).esik;
@@ -146,6 +171,16 @@ class _KioskScreenState extends State<KioskScreen> {
           await _bekle(500);
           continue; // aynı kişi hâlâ kamerada
         }
+        if (AppScope.read(context).canlilik && okuma.gozAcik != null) {
+          final canli = await _canlilikDogrula(o);
+          if (!mounted) return;
+          if (!canli) {
+            _ayarla(_Durum.taninmadi, 'Canlılık doğrulanamadı', 'Gözlerini kapatıp açarak tekrar dene');
+            await _bekle(1500);
+            _ayarla(_Durum.bekliyor, 'Yüz bekleniyor', 'Çerçeveye bak');
+            continue;
+          }
+        }
         _sonOkunan[o.ogrenciNo] = DateTime.now();
         await _gonder(o);
         await _bekle(2000);
@@ -160,16 +195,81 @@ class _KioskScreenState extends State<KioskScreen> {
     }
   }
 
+  /// "Gözlerini kapatıp aç": önce kapalı göz karesi, sonra açık gözle aynı kişinin
+  /// tekrar tanınması beklenir. Ekrana tutulan bir fotoğraf bu adımı geçemez.
+  Future<bool> _canlilikDogrula(Ogrenci o) async {
+    final esik = AppScope.read(context).esik;
+    _ayarla(_Durum.canlilik, o.adSoyad, 'Gözlerini kısaca kapatıp aç');
+    final bitis = DateTime.now().add(const Duration(seconds: 7));
+    var kapandi = false;
+    while (mounted && _calisiyor && DateTime.now().isBefore(bitis)) {
+      final k = _kamera;
+      if (k == null || !k.value.isInitialized || _mesgul || k.value.isTakingPicture) {
+        await _bekle(150);
+        continue;
+      }
+      try {
+        final foto = await k.takePicture();
+        try {
+          if (!kapandi) {
+            final g = await _yuz!.gozAcikligi(foto.path);
+            if (g != null && g < 0.25) {
+              kapandi = true;
+              _ayarla(_Durum.canlilik, o.adSoyad, 'Şimdi gözlerini aç');
+            }
+          } else {
+            final okuma = await _yuz!.oku(foto.path);
+            if ((okuma.gozAcik ?? 0) > 0.6) {
+              final m = FaceService.eslestir(okuma.embedding, _ogrenciler, esik);
+              return m != null && m.$1.ogrenciNo == o.ogrenciNo;
+            }
+          }
+        } finally {
+          unawaited(File(foto.path).delete().then((_) {}, onError: (_) {}));
+        }
+      } on YuzBulunamadi {
+        await _bekle(100);
+      } catch (_) {
+        await _bekle(200);
+      }
+    }
+    return false;
+  }
+
   Future<void> _gonder(Ogrenci o) async {
+    final api = apiOf(context);
+    if (_kuyruk.kuyrukta(widget.ders.dersId, o.ogrenciNo)) {
+      _ayarla(_Durum.zaten, o.adSoyad, '${o.ogrenciNo} · kuyrukta bekliyor');
+      return;
+    }
     try {
-      final r = await apiOf(context).yoklamaAl(widget.ders.dersId, o.ogrenciNo);
+      final r = await api.yoklamaAl(widget.ders.dersId, o.ogrenciNo);
       if (!mounted) return;
+      if (_cevrimdisi) {
+        setState(() => _cevrimdisi = false);
+        unawaited(_kuyruk.gonder(api).then((_) {
+          if (mounted) setState(() {});
+        }));
+      }
       if (r.durum == TaramaDurumu.success) {
         setState(() => _sayi++);
         _ayarla(_Durum.tanindi, r.ad ?? o.adSoyad, o.ogrenciNo);
       } else {
         _ayarla(_Durum.zaten, o.adSoyad, o.ogrenciNo);
       }
+    } on ApiException catch (e) {
+      if (!e.baglanti) {
+        _ayarla(_Durum.hata, 'Yoklama gönderilemedi', e.toString());
+        return;
+      }
+      // Bağlantı yok: telefonda sakla, bağlantı gelince gönderilir.
+      await _kuyruk.ekle(widget.ders, o);
+      if (!mounted) return;
+      setState(() {
+        _cevrimdisi = true;
+        _sayi++;
+      });
+      _ayarla(_Durum.kuyrukta, o.adSoyad, '${o.ogrenciNo} · bağlantı gelince gönderilecek');
     } catch (e) {
       _ayarla(_Durum.hata, 'Yoklama gönderilemedi', e.toString());
     }
@@ -188,15 +288,17 @@ class _KioskScreenState extends State<KioskScreen> {
   Widget build(BuildContext context) {
     final c = context.nar;
     final renk = switch (_durum) {
-      _Durum.tanindi => durumRengi(context, 'ok'),
-      _Durum.zaten => durumRengi(context, 'warn'),
+      _Durum.tanindi || _Durum.kuyrukta => durumRengi(context, 'ok'),
+      _Durum.zaten || _Durum.canlilik => durumRengi(context, 'warn'),
       _Durum.taninmadi || _Durum.hata => durumRengi(context, 'err'),
       _ => durumRengi(context, ''),
     };
     final (etiket, ikon) = switch (_durum) {
       _Durum.hazirlaniyor => ('Hazırlanıyor', '…'),
       _Durum.bekliyor => ('Hazır', '…'),
+      _Durum.canlilik => ('Canlılık kontrolü', '◉'),
       _Durum.tanindi => ('VAR olarak işaretlendi', '✓'),
+      _Durum.kuyrukta => ('VAR · çevrimdışı kaydedildi', '✓'),
       _Durum.zaten => ('Zaten alındı', '!'),
       _Durum.taninmadi => ('Tanınmadı', '?'),
       _Durum.hata => ('Hata', '!'),
@@ -250,7 +352,12 @@ class _KioskScreenState extends State<KioskScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                 decoration: BoxDecoration(color: const Color(0x99140408), borderRadius: BorderRadius.circular(14)),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('${widget.ders.dersKodu} · CANLI', style: NarText.mono(11, color: NarColors.pembe)),
+                  Text(
+                    _cevrimdisi
+                        ? '${widget.ders.dersKodu} · ÇEVRİMDIŞI · ${_kuyruk.bekleyenSayisi(widget.ders.dersId)} bekliyor'
+                        : '${widget.ders.dersKodu} · CANLI',
+                    style: NarText.mono(11, color: _cevrimdisi ? const Color(0xFFF2B33D) : NarColors.pembe),
+                  ),
                   Text(widget.ders.dersAdi,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,

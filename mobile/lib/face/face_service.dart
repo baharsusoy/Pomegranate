@@ -11,13 +11,20 @@ import '../models/models.dart';
 
 /// Bir fotoğraftan çıkarılan yüz.
 class YuzOkuma {
-  YuzOkuma({required this.embedding, required this.yaw});
+  YuzOkuma({required this.embedding, required this.yaw, required this.merkezX, required this.merkezY, required this.genislik, this.gozAcik});
 
   /// L2-normalize edilmiş embedding.
   final List<double> embedding;
 
-  /// Baş dönüşü (derece). Kayıtta düz / sağ / sol kontrolü için.
+  /// Baş dönüşü (derece). Kayıtta "düz bakıyor mu" kontrolü için.
   final double yaw;
+
+  /// Yüzün fotoğraftaki konumu ve boyutu (0–1, fotoğraf genişliği/yüksekliğine oranla).
+  /// Kayıtta "yüz çerçeveye oturdu mu" kontrolü için.
+  final double merkezX, merkezY, genislik;
+
+  /// İki gözün açık olma olasılığının küçüğü (0–1). ML Kit veremezse null.
+  final double? gozAcik;
 }
 
 class YuzBulunamadi implements Exception {
@@ -45,7 +52,11 @@ class FaceService {
     final inShape = interpreter.getInputTensor(0).shape; // [1,112,112,3] veya [2,112,112,3]
     final outShape = interpreter.getOutputTensor(0).shape; // [1,192] / [1,128] ...
     final detector = FaceDetector(
-      options: FaceDetectorOptions(performanceMode: FaceDetectorMode.accurate, minFaceSize: 0.15),
+      options: FaceDetectorOptions(
+        performanceMode: FaceDetectorMode.accurate,
+        minFaceSize: 0.15,
+        enableClassification: true, // göz açıklığı: canlılık kontrolü için
+      ),
     );
     _instance = FaceService._(interpreter, detector, inShape[1], inShape[2], inShape[0], outShape.last);
     return _instance!;
@@ -60,8 +71,9 @@ class FaceService {
     final r = f.boundingBox;
 
     final w = _inW, h = _inH;
-    final girdi = await _hazirlaArkaPlanda(dosyaYolu, r.left, r.top, r.width, r.height, w, h);
-    if (girdi == null) throw YuzBulunamadi();
+    final hazir = await _hazirlaArkaPlanda(dosyaYolu, r.left, r.top, r.width, r.height, w, h);
+    if (hazir == null) throw YuzBulunamadi();
+    final (girdi, resimW, resimH) = hazir;
 
     final tekResim = List.generate(
       h,
@@ -74,7 +86,47 @@ class FaceService {
     final output = List.generate(_batch, (_) => List<double>.filled(_dim, 0));
     _interpreter.run(input, output);
 
-    return YuzOkuma(embedding: normalize(output.first), yaw: f.headEulerAngleY ?? 0);
+    return YuzOkuma(
+      embedding: normalize(output.first),
+      yaw: f.headEulerAngleY ?? 0,
+      merkezX: (r.left + r.width / 2) / resimW,
+      merkezY: (r.top + r.height / 2) / resimH,
+      genislik: r.width / resimW,
+      gozAcik: _gozAcik(f),
+    );
+  }
+
+  static double? _gozAcik(Face f) {
+    final l = f.leftEyeOpenProbability, r = f.rightEyeOpenProbability;
+    if (l == null || r == null) return null;
+    return math.min(l, r);
+  }
+
+  /// Sadece göz durumuna bakar (vektör çıkarmaz, hızlıdır). Canlılık adımı için.
+  Future<double?> gozAcikligi(String dosyaYolu) async {
+    final faces = await _detector.processImage(InputImage.fromFilePath(dosyaYolu));
+    if (faces.isEmpty) throw YuzBulunamadi();
+    faces.sort((a, b) => (b.boundingBox.width * b.boundingBox.height).compareTo(a.boundingBox.width * a.boundingBox.height));
+    return _gozAcik(faces.first);
+  }
+
+  /// En yakın öğrenciyi ve benzerliği döner (eşik uygulamadan). Aynı yüz kontrolü için.
+  static (Ogrenci, double)? enYakin(List<double> emb, List<Ogrenci> ogrenciler, {String? haricNo}) {
+    Ogrenci? enIyi;
+    var skor = -1.0;
+    for (final o in ogrenciler) {
+      if (o.ogrenciNo == haricNo) continue;
+      final v = o.vektor;
+      if (v == null) continue;
+      for (final e in v.vektorler) {
+        final s = kosinus(emb, e);
+        if (s > skor) {
+          skor = s;
+          enIyi = o;
+        }
+      }
+    }
+    return enIyi == null ? null : (enIyi, skor);
   }
 
   static List<double> normalize(List<double> v) {
@@ -117,12 +169,12 @@ class FaceService {
 }
 
 /// Yalnızca ilkel değerleri yakalayan closure ile ayrı isolate'te çalıştırır.
-Future<Float32List?> _hazirlaArkaPlanda(String yol, double l, double t, double w0, double h0, int w, int h) =>
+Future<(Float32List, int, int)?> _hazirlaArkaPlanda(String yol, double l, double t, double w0, double h0, int w, int h) =>
     Isolate.run(() => _hazirla(yol, l, t, w0, h0, w, h));
 
 /// Isolate içinde: decode → EXIF düzelt → yüzü %20 paylı kare kırp → yeniden boyutlandır
-/// → (x-127.5)/128 normalize. [r,g,b,r,g,b,...] döner.
-Float32List? _hazirla(String yol, double left, double top, double width, double height, int w, int h) {
+/// → (x-127.5)/128 normalize. ([r,g,b,r,g,b,...], resim genişliği, resim yüksekliği) döner.
+(Float32List, int, int)? _hazirla(String yol, double left, double top, double width, double height, int w, int h) {
   final bytes = File(yol).readAsBytesSync();
   final ham = img.decodeImage(bytes);
   if (ham == null) return null;
@@ -150,5 +202,5 @@ Float32List? _hazirla(String yol, double left, double top, double width, double 
       out[i++] = (p.b - 127.5) / 128.0;
     }
   }
-  return out;
+  return (out, im.width, im.height);
 }

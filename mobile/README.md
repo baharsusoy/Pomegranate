@@ -58,23 +58,44 @@ lib/
 
 ## Yüz verisi formatı
 
-`yuzFotoBase64` alanına fotoğraf **gönderilmez**. Bunun yerine 3 açıdan çıkarılmış,
-L2-normalize edilmiş embedding'ler JSON olarak gider:
+`yuzFotoBase64` alanına fotoğraf **gönderilmez**. Bunun yerine yüz düz bakarken
+otomatik alınan kareden çıkarılmış, L2-normalize edilmiş embedding JSON olarak gider:
 
 ```json
-{"v":1,"embeddings":[[0.012,-0.034,...],[...],[...]]}
+{"v":1,"embeddings":[[0.012,-0.034,...]]}
 ```
 
-Kiosk her açılışta tüm öğrencileri çeker. Okunan yüzü her öğrencinin 3 vektörüyle
+Kiosk her açılışta tüm öğrencileri çeker. Okunan yüzü her öğrencinin kayıtlı vektör(ler)iyle
 karşılaştırır ve en yüksek kosinüs benzerliği eşiği (varsayılan 0.70) geçerse yoklamayı
 gönderir.
+
+## Özellikler (backend'e dokunmadan, tamamı uygulamada)
+
+- **Çoklu kare kayıt:** Kayıtta yüz düz bakarken art arda 3 kare alınır (gözler açık olmalı);
+  üçünün vektörü de saklanır, tek kötü kareye bağlı kalınmaz.
+- **Aynı yüz kontrolü:** Kaydetmeden önce yüz tüm kayıtlı öğrencilerle karşılaştırılır; eşiği
+  geçen bir benzerlik varsa "bu yüz X olarak kayıtlı olabilir" uyarısı çıkar.
+- **Güvenli silme:** Ders/öğrenci silinmeden önce yoklama kayıtları mevcut
+  `DELETE /attendance/{id}` ile temizlenir; backend'in foreign key hatası artık görünmez.
+- **Devam raporu:** Ders detayı → 📈. Yapılan ders sayısı (yoklama olan farklı günler),
+  öğrenci bazında devam yüzdesi, gün gün katılım; **Excel/CSV** olarak paylaşılabilir
+  (`;` ayırıcı + UTF-8 BOM, Türkçe Excel'de doğru açılır). "Tüm öğrenciler" görünümü hiç
+  gelmeyenleri %0 olarak gösterir.
+- **Canlılık kontrolü (Ayarlar'dan açılır):** Tanınan öğrenciden gözlerini kısaca kapatıp
+  açması istenir; ekrandaki bir fotoğraf bu adımı geçemez.
+- **Çevrimdışı kiosk:** Sunucuya ulaşılamazsa öğrenci vektörleri telefondaki önbellekten
+  okunur, yoklamalar telefonda kuyruğa alınır ve bağlantı gelince (20 sn'de bir denenir)
+  gönderilir. Backend tarihi isteğin geldiği güne yazdığı için kuyruk yalnızca **aynı gün**
+  gönderilir; günü geçenler Ayarlar'da gösterilir.
 
 ## Bilinen sınırlar
 
 - Kiosk kare kare `takePicture` ile çalışıyor: saniyede yaklaşık 1–2 okuma yapar. Bu
   sağlam ama yavaş bir yöntem. Gerekirse sonra kamera akışına (image stream) geçilebilir.
-- Yoklama kaydı olan bir ders ya da öğrenci backend'de foreign key yüzünden silinemeyebilir.
-  Bu durumda uygulama backend'in döndürdüğü hata mesajını gösterir.
+- Ders/öğrenci silme, önce yoklamaları tek tek sildiği için çok kayıtlı derslerde birkaç
+  saniye sürebilir.
+- Kuyruktaki yoklamaların tarihi sunucuya ulaştığı gün olarak yazılır (backend saat/tarih
+  almıyor); bu yüzden kuyruk sadece aynı gün gönderilir.
 - KVKK rıza kutusu yalnızca uygulamada var. Backend rızayı saklamıyor.
 - Yazı tipleri (`google_fonts`) ilk açılışta internetten indirilir. İnternetsiz ortamda
   sistem fontu kullanılır.
