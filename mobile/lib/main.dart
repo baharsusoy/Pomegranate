@@ -6,6 +6,8 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'screens/ayarlar_screen.dart';
 import 'screens/dersler_screen.dart';
 import 'screens/ogrenciler_screen.dart';
+import 'api/api_client.dart';
+import 'kuyruk.dart';
 import 'settings.dart';
 import 'theme/app_theme.dart';
 import 'widgets/nar_widgets.dart';
@@ -51,6 +53,7 @@ class _AcilisState extends State<_Acilis> {
     final bekle = Future<void>.delayed(const Duration(milliseconds: 1200));
     try {
       final s = await AppSettings.load().timeout(const Duration(seconds: 5));
+      await YoklamaKuyrugu.instance.yukle().timeout(const Duration(seconds: 5));
       await bekle;
       if (mounted) {
         setState(() {
@@ -129,6 +132,19 @@ class AnaKabuk extends StatefulWidget {
 
 class _AnaKabukState extends State<AnaKabuk> {
   int _sekme = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    // Çevrimdışı alınmış yoklamalar, uygulama açıkken 20 sn'de bir gönderilmeye çalışılır.
+    YoklamaKuyrugu.instance.otomatikBaslat(() => ApiClient(AppScope.read(context).backendUrl));
+  }
+
+  @override
+  void dispose() {
+    YoklamaKuyrugu.instance.durdur();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {

@@ -1,4 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+
+import '../kuyruk.dart';
 
 import '../models/models.dart';
 import '../theme/app_theme.dart';
@@ -31,6 +35,7 @@ class _OgrencilerScreenState extends State<OgrencilerScreen> {
   Future<void> _yukle() async {
     try {
       final l = await apiOf(context).ogrenciler();
+      unawaited(YoklamaKuyrugu.instance.ogrencileriSakla(l)); // çevrimdışı kiosk için
       l.sort((a, b) => a.adSoyad.compareTo(b.adSoyad));
       if (mounted) {
         setState(() {

@@ -1,0 +1,11 @@
+# Bu dosyayi "key.properties" adiyla kopyala ve kendi degerlerini yaz.
+# key.properties ve .jks dosyasi .gitignore'da; repoya GONDERME.
+#
+# Anahtar olusturmak icin (mobile/android klasorunde):
+#   keytool -genkey -v -keystore upload-keystore.jks -keyalg RSA -keysize 2048 -validity 10000 -alias upload
+#
+storePassword=SIFREN
+keyPassword=SIFREN
+keyAlias=upload
+# app/ klasorune gore yol; android/ altindaki jks icin ../upload-keystore.jks
+storeFile=../upload-keystore.jks

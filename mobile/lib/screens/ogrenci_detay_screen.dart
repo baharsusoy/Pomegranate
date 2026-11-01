@@ -74,13 +74,22 @@ class _OgrenciDetayScreenState extends State<OgrenciDetayScreen> {
   Future<void> _sil() async {
     final o = _o;
     if (o == null) return;
-    if (!await onayla(context, 'Öğrenciyi sil', '${o.adSoyad} ve yüz verisi silinsin mi?')) return;
+    final n = _gecmis?.length ?? 0;
+    if (!await onayla(
+      context,
+      'Öğrenciyi sil',
+      '${o.adSoyad}, yüz verisi${n > 0 ? ' ve $n yoklama kaydı' : ''} silinsin mi? Bu işlem geri alınamaz.',
+    )) {
+      return;
+    }
     if (!mounted) return;
     try {
-      await apiOf(context).ogrenciSil(o.ogrenciId);
-      if (mounted) Navigator.pop(context);
+      // Önce yoklamalar, sonra öğrenci (backend foreign key hatası vermesin diye).
+      final silinen = await apiOf(context).ogrenciSilTumuyle(o);
+      if (!mounted) return;
+      bilgiGoster(context, '${o.adSoyad} silindi${silinen > 0 ? ' ($silinen yoklama kaydıyla birlikte)' : ''}');
+      Navigator.pop(context);
     } catch (e) {
-      // Yoklama kaydı olan öğrenci foreign key yüzünden silinemeyebilir.
       if (mounted) hataGoster(context, 'Silinemedi: $e');
     }
   }
@@ -151,7 +160,7 @@ class _OgrenciDetayScreenState extends State<OgrenciDetayScreen> {
                         style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: c.headerText)),
                     const SizedBox(height: 2),
                     Text(
-                      o.yuzKayitli ? '${o.vektor?.vektorler.length ?? 0} açıdan vektör' : 'Kiosk bu öğrenciyi tanıyamaz',
+                      o.yuzKayitli ? 'Yüz vektörü kayıtlı' : 'Kiosk bu öğrenciyi tanıyamaz',
                       style: TextStyle(fontSize: 13, color: c.headerMuted),
                     ),
                   ]),

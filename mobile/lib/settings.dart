@@ -10,6 +10,7 @@ class AppSettings extends ChangeNotifier {
   static const _kUrl = 'backendUrl';
   static const _kEsik = 'esik';
   static const _kTema = 'tema';
+  static const _kCanlilik = 'canlilik';
 
   final SharedPreferences _prefs;
 
@@ -30,6 +31,13 @@ class AppSettings extends ChangeNotifier {
   double get esik => _prefs.getDouble(_kEsik) ?? 0.70;
   set esik(double v) {
     _prefs.setDouble(_kEsik, v);
+    notifyListeners();
+  }
+
+  /// Kiosk'ta "gözlerini kapatıp aç" canlılık kontrolü. Varsayılan kapalı (yoklamayı yavaşlatır).
+  bool get canlilik => _prefs.getBool(_kCanlilik) ?? false;
+  set canlilik(bool v) {
+    _prefs.setBool(_kCanlilik, v);
     notifyListeners();
   }
 

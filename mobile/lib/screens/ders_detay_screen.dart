@@ -4,6 +4,7 @@ import '../models/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/nar_widgets.dart';
 import 'kiosk_screen.dart';
+import 'rapor_screen.dart';
 
 enum _Gorunum { bugun, tarih, tumu }
 
@@ -77,13 +78,21 @@ class _DersDetayScreenState extends State<DersDetayScreen> {
   }
 
   Future<void> _dersSil() async {
-    if (!await onayla(context, 'Dersi sil', '${widget.ders.dersKodu} silinsin mi? Bu işlem geri alınamaz.')) return;
+    if (!await onayla(
+      context,
+      'Dersi sil',
+      '${widget.ders.dersKodu} ve bu derse ait TÜM yoklama kayıtları silinsin mi? Bu işlem geri alınamaz.',
+    )) {
+      return;
+    }
     if (!mounted) return;
     try {
-      await apiOf(context).dersSil(widget.ders.dersId);
-      if (mounted) Navigator.pop(context);
+      // Önce yoklamalar, sonra ders (backend foreign key hatası vermesin diye).
+      final n = await apiOf(context).dersSilTumuyle(widget.ders.dersId);
+      if (!mounted) return;
+      bilgiGoster(context, '${widget.ders.dersKodu} silindi ($n yoklama kaydıyla birlikte)');
+      Navigator.pop(context);
     } catch (e) {
-      // Yoklaması olan ders foreign key yüzünden silinemeyebilir.
       if (mounted) hataGoster(context, 'Ders silinemedi: $e');
     }
   }
@@ -104,11 +113,18 @@ class _DersDetayScreenState extends State<DersDetayScreen> {
           gap: 6,
           children: [
             GeriSatiri(
-              sag: IconButton(
-                tooltip: 'Dersi sil',
-                onPressed: _dersSil,
-                icon: Icon(Icons.delete_outline, color: c.headerMuted),
-              ),
+              sag: Row(mainAxisSize: MainAxisSize.min, children: [
+                IconButton(
+                  tooltip: 'Devam raporu',
+                  onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => RaporScreen(ders: widget.ders))),
+                  icon: Icon(Icons.insights_outlined, color: c.headerMuted),
+                ),
+                IconButton(
+                  tooltip: 'Dersi sil',
+                  onPressed: _dersSil,
+                  icon: Icon(Icons.delete_outline, color: c.headerMuted),
+                ),
+              ]),
             ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 8),
