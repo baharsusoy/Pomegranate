@@ -5,6 +5,7 @@ import com.pomegranate.entity.Ogrenci;
 import com.pomegranate.entity.Yoklama;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.util.List;
@@ -20,4 +21,10 @@ public interface YoklamaRepository extends JpaRepository<Yoklama, Integer> {
 
     // Bir öğrencinin katıldığı TÜM derslerin yoklama geçmişini getirir
     List<Yoklama> findByOgrenci(Ogrenci ogrenci);
+
+    @Transactional
+    void deleteByDers(Ders ders);
+
+    @Transactional
+    void deleteByOgrenci(Ogrenci ogrenci);
 }

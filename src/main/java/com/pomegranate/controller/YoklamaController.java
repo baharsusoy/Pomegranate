@@ -1,6 +1,7 @@
 package com.pomegranate.controller;
 
 import com.pomegranate.entity.Ders;
+import com.pomegranate.entity.DersOgrenci;
 import com.pomegranate.entity.Ogrenci;
 import com.pomegranate.entity.Yoklama;
 import com.pomegranate.service.YoklamaService;
@@ -68,6 +69,55 @@ public class YoklamaController {
         }
     }
 
+    // Derse Öğrenci Kaydet [POST /api/courses/{dersId}/students]
+    @PostMapping("/courses/{dersId}/students")
+    public ResponseEntity<Map<String, Object>> enrollStudentToCourse(
+            @PathVariable Integer dersId,
+            @RequestBody Map<String, String> requestData) {
+        Map<String, Object> response = new HashMap<>();
+        try {
+            String ogrenciNo = requestData.get("ogrenciNo");
+            DersOgrenci kayit = yoklamaService.derseOgrenciKaydet(dersId, ogrenciNo);
+
+            response.put("status", "success");
+            response.put("message", "Öğrenci derse başarıyla kaydedildi.");
+            response.put("data", kayit);
+            return ResponseEntity.ok(response);
+        } catch (Exception e) {
+            response.put("status", "error");
+            response.put("message", e.getMessage());
+            return ResponseEntity.badRequest().body(response);
+        }
+    }
+
+    // Dersten Öğrenci Çıkar [DELETE /api/courses/{dersId}/students/{ogrenciNo}]
+    @DeleteMapping("/courses/{dersId}/students/{ogrenciNo}")
+    public ResponseEntity<Map<String, String>> removeStudentFromCourse(
+            @PathVariable Integer dersId,
+            @PathVariable String ogrenciNo) {
+        Map<String, String> response = new HashMap<>();
+        try {
+            yoklamaService.derstenOgrenciCikar(dersId, ogrenciNo);
+            response.put("status", "success");
+            response.put("message", "Öğrenci dersten çıkarıldı.");
+            return ResponseEntity.ok(response);
+        } catch (Exception e) {
+            response.put("status", "error");
+            response.put("message", e.getMessage());
+            return ResponseEntity.badRequest().body(response);
+        }
+    }
+
+    // Derse Kayıtlı Öğrencileri Listele [GET /api/courses/{dersId}/students]
+    @GetMapping("/courses/{dersId}/students")
+    public ResponseEntity<?> getCourseStudents(@PathVariable Integer dersId) {
+        try {
+            return ResponseEntity.ok(yoklamaService.derseKayitliOgrencileriGetir(dersId));
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body(Map.of("status", "error", "message", e.getMessage()));
+        }
+    }
+
     // ==================== ÖĞRENCİ ENDPOINT'LERİ ====================
 
     // 4. Öğrenci Kayıt / Yüz Tanımlama [POST /api/students/enroll]
@@ -96,6 +146,12 @@ public class YoklamaController {
     @GetMapping("/students")
     public ResponseEntity<List<Ogrenci>> getAllStudents() {
         return ResponseEntity.ok(yoklamaService.tumOgrencileriGetir());
+    }
+
+    // Yüz Vektörü Olmadan Hızlı Öğrenci Listesi Getir [GET /api/students/light]
+    @GetMapping("/students/light")
+    public ResponseEntity<List<Map<String, Object>>> getAllStudentsLight() {
+        return ResponseEntity.ok(yoklamaService.tumOgrencileriHafifGetir());
     }
 
     // 6. Öğrenci Numarasına Göre Tek Öğrenci Getir [GET /api/students/{ogrenciNo}]
@@ -170,6 +226,45 @@ public class YoklamaController {
             response.put("status", "error");
             response.put("message", e.getMessage());
             return ResponseEntity.badRequest().body(response);
+        }
+    }
+
+    // Mobil SQLite Toplu Yoklama Kaydetme [POST /api/attendance/bulk_scan]
+    @PostMapping("/attendance/bulk_scan")
+    @SuppressWarnings("unchecked")
+    public ResponseEntity<Map<String, Object>> bulkScanAttendance(@RequestBody Map<String, Object> requestData) {
+        Map<String, Object> response = new HashMap<>();
+        try {
+            Integer dersId = (Integer) requestData.get("dersId");
+            List<String> ogrenciNoListesi = (List<String>) requestData.get("ogrenciNoListesi");
+
+            int eklenenSayisi = yoklamaService.topluYoklamaAl(dersId, ogrenciNoListesi);
+
+            response.put("status", "success");
+            response.put("eklenenSayisi", eklenenSayisi);
+            response.put("addedCount", eklenenSayisi);
+            response.put("message", eklenenSayisi + " öğrencinin yoklaması başarıyla eklendi.");
+            return ResponseEntity.ok(response);
+        } catch (Exception e) {
+            response.put("status", "error");
+            response.put("message", e.getMessage());
+            return ResponseEntity.badRequest().body(response);
+        }
+    }
+
+    // Derse Kayıtlı Öğrenciler İçin Gelenler / Gelmeyenler Raporu [GET /api/attendance/{dersId}/status]
+    @GetMapping("/attendance/{dersId}/status")
+    public ResponseEntity<Map<String, Object>> getAttendanceStatus(
+            @PathVariable Integer dersId,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate tarih) {
+        try {
+            Map<String, Object> rapor = yoklamaService.yoklamaDurumRaporuGetir(dersId, tarih);
+            return ResponseEntity.ok(rapor);
+        } catch (Exception e) {
+            Map<String, Object> errorResponse = new HashMap<>();
+            errorResponse.put("status", "error");
+            errorResponse.put("message", e.getMessage());
+            return ResponseEntity.badRequest().body(errorResponse);
         }
     }
 
