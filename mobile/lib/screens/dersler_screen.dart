@@ -6,7 +6,7 @@ import '../theme/app_theme.dart';
 import '../widgets/nar_widgets.dart';
 import 'ders_detay_screen.dart';
 
-/// 1 · Dersler — GET /courses, POST /courses, her ders için GET /attendance/{id} (bugünkü sayı).
+/// 1 · Dersler — telefondaki veritabanından okur. Ders eklemek için sunucu gerekir (POST /courses).
 class DerslerScreen extends StatefulWidget {
   const DerslerScreen({super.key});
 
@@ -15,46 +15,35 @@ class DerslerScreen extends StatefulWidget {
 }
 
 class _DerslerScreenState extends State<DerslerScreen> {
+  final _kuyruk = YoklamaKuyrugu.instance;
   List<Ders>? _dersler;
   final Map<int, int> _bugun = {};
-  Object? _hata;
   String _ara = '';
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _yukle());
+    _kuyruk.addListener(_yukle); // sync ya da yeni yoklama gelince liste yenilenir
+    _yukle();
   }
 
+  @override
+  void dispose() {
+    _kuyruk.removeListener(_yukle);
+    super.dispose();
+  }
+
+  /// Sadece telefondaki veritabanından okur; sunucuyu beklemez.
   Future<void> _yukle() async {
-    final api = apiOf(context);
-    try {
-      // Sunucuya ulaşılamazsa telefondaki veritabanındaki dersler gösterilir.
-      final (d, cevrimdisi) = await YoklamaKuyrugu.instance.derslerOnbellekli(api);
-      if (!mounted) return;
-      setState(() {
-        _dersler = d;
-        _hata = null;
-      });
-      if (cevrimdisi) {
-        bilgiGoster(context, 'Sunucuya ulaşılamadı · telefondaki dersler gösteriliyor');
-        setState(() {
-          for (final x in d) {
-            _bugun[x.dersId] = YoklamaKuyrugu.instance.bekleyenSayisi(x.dersId);
-          }
-        });
-        return;
-      }
-      // Bugünkü katılım sayıları (backend'de toplu endpoint yok, ders başına bir istek).
-      await Future.wait(d.map((x) async {
-        try {
-          final l = await api.bugunkuYoklama(x.dersId);
-          if (mounted) setState(() => _bugun[x.dersId] = l.length);
-        } catch (_) {}
-      }));
-    } catch (e) {
-      if (mounted) setState(() => _hata = e);
-    }
+    final d = await _kuyruk.dersler();
+    final bugun = await _kuyruk.kayitlar(gun: DateTime.now());
+    if (!mounted) return;
+    setState(() {
+      _dersler = d;
+      _bugun
+        ..clear()
+        ..addAll({for (final x in d) x.dersId: bugun.where((k) => k.dersId == x.dersId).length});
+    });
   }
 
   Future<void> _dersEkle() async {
@@ -63,7 +52,7 @@ class _DerslerScreenState extends State<DerslerScreen> {
       isScrollControlled: true,
       builder: (_) => const _DersEkleSheet(),
     );
-    if (eklendi == true) _yukle();
+    if (eklendi == true) await _yukle();
   }
 
   @override
@@ -88,15 +77,21 @@ class _DerslerScreenState extends State<DerslerScreen> {
           ],
         ),
         Expanded(
-          child: _hata != null
-              ? BosDurum(metin: _hata.toString(), hata: true, onTekrar: _yukle)
-              : _dersler == null
-                  ? Center(child: CircularProgressIndicator(color: c.accent))
+          child: _dersler == null
+              ? Center(child: CircularProgressIndicator(color: c.accent))
+              : liste.isEmpty && _ara.isEmpty && _kuyruk.hicSenkronizeEdilmedi
+                  ? BosDurum(
+                      metin: _kuyruk.senkronizeEdiliyor
+                          ? 'Sunucudan veriler alınıyor…'
+                          : 'Telefonda henüz veri yok. Sunucu açıkken bir kez senkronize et; sonra uygulama sunucusuz da çalışır.',
+                      onTekrar: _kuyruk.senkronizeEdiliyor ? null : () => senkronizeEt(context),
+                      tekrarEtiket: 'Senkronize et',
+                    )
                   : liste.isEmpty
                       ? BosDurum(metin: _ara.isEmpty ? 'Henüz ders yok. Sağ üstten ekleyebilirsin.' : 'Eşleşen ders yok.')
                       : RefreshIndicator(
                           color: c.accent,
-                          onRefresh: _yukle,
+                          onRefresh: () => senkronizeEt(context),
                           child: ListView.separated(
                             padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
                             itemCount: liste.length,
@@ -106,7 +101,6 @@ class _DerslerScreenState extends State<DerslerScreen> {
                               bugun: _bugun[liste[i].dersId],
                               onTap: () async {
                                 await Navigator.push(context, MaterialPageRoute(builder: (_) => DersDetayScreen(ders: liste[i])));
-                                _yukle();
                               },
                             ),
                           ),
@@ -196,7 +190,9 @@ class _DersEkleSheetState extends State<_DersEkleSheet> {
       _hata = null;
     });
     try {
-      await apiOf(context).dersEkle(_kod.text.trim(), _ad.text.trim());
+      // Ders eklemek sunucu ister (ders numarasını sunucu verir); sonra telefona da yazılır.
+      final d = await apiOf(context).dersEkle(_kod.text.trim(), _ad.text.trim());
+      await YoklamaKuyrugu.instance.dersEklendi(d);
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
       // Örn. "Bu ders koduna ait bir ders zaten var: BİL 301"

@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 
-import '../api/api_client.dart';
 import '../face/face_service.dart';
 import '../kuyruk.dart';
 import '../models/models.dart';
@@ -13,7 +12,7 @@ import '../theme/app_theme.dart';
 import '../widgets/nar_widgets.dart';
 import 'ogrenci_secici.dart';
 
-enum _Durum { hazirlaniyor, bekliyor, canlilik, tanindi, kuyrukta, zaten, taninmadi, hata }
+enum _Durum { hazirlaniyor, bekliyor, canlilik, tanindi, zaten, taninmadi, hata }
 
 /// 3 · Yoklama (kiosk) — kamera sürekli açık; yüz telefonda eşleştirilir,
 /// sonra POST /attendance/scan {dersId, ogrenciNo}. "success" → VAR, "ignored" → zaten alındı.
@@ -43,48 +42,40 @@ class _KioskScreenState extends State<KioskScreen> {
   bool _calisiyor = true;
   bool _mesgul = false;
   final Map<String, DateTime> _sonOkunan = {};
-  bool _cevrimdisi = false;
   final _kuyruk = YoklamaKuyrugu.instance;
+
+  /// Bu derste telefonda bekleyen (sunucuya gitmemiş) yoklama sayısı.
+  int get _bekleyen => _kuyruk.bekleyenSayisi(widget.ders.dersId);
 
   @override
   void initState() {
     super.initState();
+    _kuyruk.addListener(_kuyrukDegisti);
     WidgetsBinding.instance.addPostFrameCallback((_) => _baslat());
+  }
+
+  void _kuyrukDegisti() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
     _calisiyor = false;
+    _kuyruk.removeListener(_kuyrukDegisti);
     _kamera?.dispose();
     super.dispose();
   }
 
   Future<void> _baslat() async {
     final api = apiOf(context);
-    // Öğrenci vektörleri ve bugünkü sayı
-    try {
-      final (o, onbellekten) = await _kuyruk.ogrencilerOnbellekli(api);
-      _ogrenciler = o;
-      _cevrimdisi = onbellekten;
-    } catch (e) {
-      _ayarla(_Durum.hata, 'Sunucuya ulaşılamadı', 'Önbellekte de öğrenci yok: $e');
+    // Öğrenci vektörleri ve bugünkü sayı: telefondaki veritabanından, sunucu beklenmez.
+    _ogrenciler = await _kuyruk.ogrenciler();
+    if (_ogrenciler.isEmpty) {
+      _ayarla(_Durum.hata, 'Telefonda öğrenci yok', 'Sunucu açıkken Ayarlar → Senkronize et');
       return;
     }
-    try {
-      final b = await api.bugunkuYoklama(widget.ders.dersId);
-      _sayi = b.length;
-    } catch (_) {
-      _cevrimdisi = true;
-    }
-    if (_kuyruk.bugunku.isNotEmpty) {
-      final (gonderilen, _) = await _kuyruk.gonder(api);
-      if (gonderilen > 0 && !_cevrimdisi) {
-        try {
-          _sayi = (await api.bugunkuYoklama(widget.ders.dersId)).length;
-        } catch (_) {}
-      }
-    }
-    _sayi += _kuyruk.bekleyenSayisi(widget.ders.dersId);
+    _sayi = (await _kuyruk.kayitlar(dersId: widget.ders.dersId, gun: DateTime.now())).length;
+    unawaited(_kuyruk.gonder(api)); // bekleyen varsa arka planda dene
     // Yüz modeli (yoksa B planı: listeden seç)
     try {
       _yuz = await FaceService.instance();
@@ -236,42 +227,22 @@ class _KioskScreenState extends State<KioskScreen> {
     return false;
   }
 
+  /// Yoklama önce telefona yazılır (anında), sonra arka planda sunucuya gönderilmeye çalışılır.
+  /// Sunucu yoksa kiosk beklemez; kayıt telefonda kalır ve sync ile gider.
   Future<void> _gonder(Ogrenci o) async {
     final api = apiOf(context);
-    if (_kuyruk.kuyrukta(widget.ders.dersId, o.ogrenciNo)) {
-      _ayarla(_Durum.zaten, o.adSoyad, '${o.ogrenciNo} · kuyrukta bekliyor');
-      return;
-    }
     try {
-      final r = await api.yoklamaAl(widget.ders.dersId, o.ogrenciNo);
-      if (!mounted) return;
-      if (_cevrimdisi) {
-        setState(() => _cevrimdisi = false);
-        unawaited(_kuyruk.gonder(api).then((_) {
-          if (mounted) setState(() {});
-        }));
-      }
-      if (r.durum == TaramaDurumu.success) {
-        setState(() => _sayi++);
-        _ayarla(_Durum.tanindi, r.ad ?? o.adSoyad, o.ogrenciNo);
-      } else {
+      if (await _kuyruk.bugunVar(widget.ders.dersId, o.ogrenciNo)) {
         _ayarla(_Durum.zaten, o.adSoyad, o.ogrenciNo);
-      }
-    } on ApiException catch (e) {
-      if (!e.baglanti) {
-        _ayarla(_Durum.hata, 'Yoklama gönderilemedi', e.toString());
         return;
       }
-      // Bağlantı yok: telefonda sakla, bağlantı gelince gönderilir.
       await _kuyruk.ekle(widget.ders, o);
       if (!mounted) return;
-      setState(() {
-        _cevrimdisi = true;
-        _sayi++;
-      });
-      _ayarla(_Durum.kuyrukta, o.adSoyad, '${o.ogrenciNo} · bağlantı gelince gönderilecek');
+      setState(() => _sayi++);
+      _ayarla(_Durum.tanindi, o.adSoyad, o.ogrenciNo);
+      unawaited(_kuyruk.gonder(api));
     } catch (e) {
-      _ayarla(_Durum.hata, 'Yoklama gönderilemedi', e.toString());
+      _ayarla(_Durum.hata, 'Yoklama kaydedilemedi', e.toString());
     }
   }
 
@@ -288,7 +259,7 @@ class _KioskScreenState extends State<KioskScreen> {
   Widget build(BuildContext context) {
     final c = context.nar;
     final renk = switch (_durum) {
-      _Durum.tanindi || _Durum.kuyrukta => durumRengi(context, 'ok'),
+      _Durum.tanindi => durumRengi(context, 'ok'),
       _Durum.zaten || _Durum.canlilik => durumRengi(context, 'warn'),
       _Durum.taninmadi || _Durum.hata => durumRengi(context, 'err'),
       _ => durumRengi(context, ''),
@@ -298,7 +269,6 @@ class _KioskScreenState extends State<KioskScreen> {
       _Durum.bekliyor => ('Hazır', '…'),
       _Durum.canlilik => ('Canlılık kontrolü', '◉'),
       _Durum.tanindi => ('VAR olarak işaretlendi', '✓'),
-      _Durum.kuyrukta => ('VAR · çevrimdışı kaydedildi', '✓'),
       _Durum.zaten => ('Zaten alındı', '!'),
       _Durum.taninmadi => ('Tanınmadı', '?'),
       _Durum.hata => ('Hata', '!'),
@@ -353,10 +323,10 @@ class _KioskScreenState extends State<KioskScreen> {
                 decoration: BoxDecoration(color: const Color(0x99140408), borderRadius: BorderRadius.circular(14)),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text(
-                    _cevrimdisi
-                        ? '${widget.ders.dersKodu} · ÇEVRİMDIŞI · ${_kuyruk.bekleyenSayisi(widget.ders.dersId)} bekliyor'
+                    _bekleyen > 0
+                        ? '${widget.ders.dersKodu} · $_bekleyen GÖNDERİLMEYİ BEKLİYOR'
                         : '${widget.ders.dersKodu} · CANLI',
-                    style: NarText.mono(11, color: _cevrimdisi ? const Color(0xFFF2B33D) : NarColors.pembe),
+                    style: NarText.mono(11, color: _bekleyen > 0 ? const Color(0xFFF2B33D) : NarColors.pembe),
                   ),
                   Text(widget.ders.dersAdi,
                       maxLines: 1,

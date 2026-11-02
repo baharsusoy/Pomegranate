@@ -5,13 +5,14 @@ import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../kuyruk.dart';
 import '../models/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/nar_widgets.dart';
 
-/// Ders · devam raporu. Backend'e dokunmadan, mevcut endpoint'lerden hesaplanır:
-///  * GET /attendance/course/{id}/all → yoklama yapılan günler ve kimin geldiği
-///  * GET /students → "tüm öğrenciler" görünümünde hiç gelmeyenleri de eklemek için
+/// Ders · devam raporu. Tamamen telefondaki veritabanından hesaplanır (sunucu gerekmez):
+///  * dersin yoklama geçmişi (sync'te çekilen + telefonda bekleyenler)
+///  * öğrenciler → "tüm öğrenciler" görünümünde hiç gelmeyenleri de eklemek için
 /// "Yapılan ders" = yoklamada en az bir kayıt olan farklı gün sayısı.
 class RaporScreen extends StatefulWidget {
   const RaporScreen({super.key, required this.ders});
@@ -32,33 +33,25 @@ class _Satir {
 class _RaporScreenState extends State<RaporScreen> {
   List<YoklamaKaydi>? _kayitlar;
   List<Ogrenci> _ogrenciler = [];
-  Object? _hata;
   bool _tumOgrenciler = false;
   bool _paylasiliyor = false;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _yukle());
+    _yukle();
   }
 
+  /// Sadece telefondaki veritabanından (sunucudaki geçmiş + telefonda bekleyenler).
   Future<void> _yukle() async {
-    final api = apiOf(context);
-    try {
-      final k = await api.dersGecmisi(widget.ders.dersId);
-      List<Ogrenci> o = [];
-      try {
-        o = await api.ogrenciler();
-      } catch (_) {}
-      if (mounted) {
-        setState(() {
-          _kayitlar = k;
-          _ogrenciler = o;
-          _hata = null;
-        });
-      }
-    } catch (e) {
-      if (mounted) setState(() => _hata = e);
+    final k = YoklamaKuyrugu.instance;
+    final kayitlar = await k.kayitlar(dersId: widget.ders.dersId);
+    final o = await k.ogrenciler();
+    if (mounted) {
+      setState(() {
+        _kayitlar = kayitlar;
+        _ogrenciler = o;
+      });
     }
   }
 
@@ -182,9 +175,7 @@ class _RaporScreenState extends State<RaporScreen> {
           ],
         ),
         Expanded(
-          child: _hata != null
-              ? BosDurum(metin: _hata.toString(), hata: true, onTekrar: _yukle)
-              : !yuklendi
+          child: !yuklendi
                   ? Center(child: CircularProgressIndicator(color: c.accent))
                   : toplam == 0
                       ? const BosDurum(metin: 'Bu derste henüz yoklama yapılmadı.')

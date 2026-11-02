@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../api/api_client.dart';
+import '../kuyruk.dart';
 import '../settings.dart';
 import '../theme/app_theme.dart';
 
@@ -14,6 +15,13 @@ void hataGoster(BuildContext context, Object e) {
 void bilgiGoster(BuildContext context, String m) {
   if (!context.mounted) return;
   ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
+}
+
+/// Tek tuş sync + sonucu alt çubukta göster.
+Future<SyncRaporu> senkronizeEt(BuildContext context) async {
+  final r = await YoklamaKuyrugu.instance.senkronize(apiOf(context));
+  if (context.mounted) bilgiGoster(context, r.ozet);
+  return r;
 }
 
 Future<bool> onayla(BuildContext context, String baslik, String metin, {String evet = 'Sil'}) async {
@@ -295,11 +303,12 @@ class BolumBasligi extends StatelessWidget {
 String trUpperSafe(String s) => s.replaceAll('i', 'İ').replaceAll('ı', 'I').toUpperCase();
 
 class BosDurum extends StatelessWidget {
-  const BosDurum({super.key, required this.metin, this.hata = false, this.onTekrar});
+  const BosDurum({super.key, required this.metin, this.hata = false, this.onTekrar, this.tekrarEtiket = 'Tekrar dene'});
 
   final String metin;
   final bool hata;
   final VoidCallback? onTekrar;
+  final String tekrarEtiket;
 
   @override
   Widget build(BuildContext context) {
@@ -313,7 +322,7 @@ class BosDurum extends StatelessWidget {
           Text(metin, textAlign: TextAlign.center, style: TextStyle(color: c.muted, fontSize: 15)),
           if (onTekrar != null) ...[
             const SizedBox(height: 12),
-            TextButton(onPressed: onTekrar, child: Text('Tekrar dene', style: TextStyle(color: c.accent, fontWeight: FontWeight.w600))),
+            TextButton(onPressed: onTekrar, child: Text(tekrarEtiket, style: TextStyle(color: c.accent, fontWeight: FontWeight.w600))),
           ],
         ]),
       ),

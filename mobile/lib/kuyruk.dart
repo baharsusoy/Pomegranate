@@ -47,7 +47,8 @@ class SyncRaporu {
 /// Telefondaki veritabanı (SQLite) ile sunucu arasındaki sync ve çevrimdışı yoklama kuyruğu.
 ///
 /// - Kiosk sunucuya ulaşamazsa yoklamayı buraya yazar ([ekle]).
-/// - [senkronize] tek tuşla önce sunucudan dersleri/öğrencileri çeker, sonra bekleyenleri gönderir.
+/// - Ekranlar yalnızca buradan (SQLite) okur; sunucu kapalıyken de uygulama açılır.
+/// - [senkronize] tek tuşla sunucudan ders/öğrenci/geçmiş çeker ve bekleyenleri gönderir.
 /// - Sunucu tarafı [SyncUzak] arkasında; yeni sync endpoint'leri gelince sadece o değişir.
 class YoklamaKuyrugu extends ChangeNotifier {
   YoklamaKuyrugu._();
@@ -183,17 +184,30 @@ class YoklamaKuyrugu extends ChangeNotifier {
     }
   }
 
-  /// TEK TUŞ SYNC: önce sunucudan ders/öğrenci çeker (pull), sonra bekleyen yoklamaları gönderir (push).
-  Future<SyncRaporu> senkronize(ApiClient api, {SyncUzak? uzak}) async {
-    final u = uzak ?? SyncUzak(api);
+  Future<SyncRaporu>? _calisanSync;
+  bool get senkronizeEdiliyor => _calisanSync != null;
+
+  /// TEK TUŞ SYNC:
+  /// 1. sunucudan ders/öğrenci çeker (pull),
+  /// 2. bekleyen yoklamaları gönderir (push),
+  /// 3. her dersin yoklama geçmişini çeker (listeler ve rapor telefondan okunsun diye).
+  /// Aynı anda ikinci kez çağrılırsa çalışan sync'in sonucunu bekler.
+  Future<SyncRaporu> senkronize(ApiClient api, {SyncUzak? uzak}) {
+    return _calisanSync ??= _senkronize(uzak ?? SyncUzak(api)).whenComplete(() => _calisanSync = null);
+  }
+
+  Future<SyncRaporu> _senkronize(SyncUzak u) async {
+    notifyListeners();
     int? ders, ogr;
     String? hata;
+    List<Ders> dersler = const [];
     try {
       final c = await u.cek();
       await db.dersleriYaz(c.dersler);
       await db.ogrencileriYaz(c.ogrenciler);
       _sonCekim = DateTime.now();
       await db.metaYaz(_mSonCekim, _sonCekim!.toIso8601String());
+      dersler = c.dersler;
       ders = c.dersler.length;
       ogr = c.ogrenciler.length;
     } on ApiException catch (e) {
@@ -214,10 +228,21 @@ class YoklamaKuyrugu extends ChangeNotifier {
     }
 
     if (hata == null) {
+      try {
+        for (final d in dersler) {
+          await db.gecmisYaz(d.dersId, await u.gecmis(d.dersId));
+        }
+        await db.sahipsizGecmisiSil();
+      } on ApiException catch (e) {
+        hata = 'Yoklama geçmişi alınamadı: ${e.message}';
+      }
+    }
+
+    if (hata == null) {
       _sonSync = DateTime.now();
       await db.metaYaz(_mSonSync, _sonSync!.toIso8601String());
     }
-    notifyListeners();
+    await _yenile();
     return SyncRaporu(
       dersSayisi: ders,
       ogrenciSayisi: ogr,
@@ -252,6 +277,56 @@ class YoklamaKuyrugu extends ChangeNotifier {
     _zamanlayici = null;
   }
 
+  // ---------- Ekranların okuduğu yerel veri (sunucuya gitmez) ----------
+
+  /// Telefonda hiç veri yok mu? (İlk açılış: bir kez sunucu açıkken sync gerekir.)
+  bool get hicSenkronizeEdilmedi => _sonCekim == null;
+
+  Future<List<Ders>> dersler() => db.dersler();
+  Future<List<Ogrenci>> ogrenciler() => db.ogrenciler();
+  Future<Ogrenci?> ogrenci(String no) => db.ogrenci(no);
+
+  /// Sunucudaki geçmiş + telefonda alınıp henüz görünmeyen yoklamalar.
+  Future<List<YoklamaKaydi>> kayitlar({int? dersId, String? ogrenciNo, DateTime? gun}) =>
+      db.kayitlar(dersId: dersId, ogrenciNo: ogrenciNo, gun: gun);
+
+  /// Bu öğrencinin bu derste bugün yoklaması var mı (sunucuda ya da telefonda)?
+  Future<bool> bugunVar(int dersId, String ogrenciNo) async =>
+      (await db.kayitlar(dersId: dersId, ogrenciNo: ogrenciNo, gun: DateTime.now())).isNotEmpty;
+
+  // ---------- Sunucuda yapılan değişiklikleri telefona da yaz ----------
+
+  Future<void> dersEklendi(Ders d) async {
+    await db.dersYaz(d);
+    notifyListeners();
+  }
+
+  Future<void> dersSilindi(int dersId) async {
+    await db.dersSil(dersId);
+    await _yenile();
+  }
+
+  Future<void> ogrenciKaydedildi(Ogrenci o) async {
+    await db.ogrenciYaz(o);
+    notifyListeners();
+  }
+
+  Future<void> ogrenciSilindi(String no) async {
+    await db.ogrenciSil(no);
+    await _yenile();
+  }
+
+  /// Listeden bir yoklama kaydını siler. Sunucudaki kayıtsa önce sunucudan silinir.
+  Future<void> kayitSil(ApiClient api, YoklamaKaydi k) async {
+    if (k.yerel) {
+      await db.yoklamaSil([k.yerelId!]);
+    } else {
+      await api.yoklamaSil(k.yoklamaId);
+      await db.gecmisKaydiSil(k.yoklamaId);
+    }
+    await _yenile();
+  }
+
   // ---------- Telefondaki ders/öğrenci kopyası ----------
 
   Future<void> ogrencileriSakla(List<Ogrenci> l) async {
@@ -264,34 +339,5 @@ class YoklamaKuyrugu extends ChangeNotifier {
   Future<List<Ogrenci>?> onbellektekiOgrenciler() async {
     if (_sonCekim == null) return null;
     return db.ogrenciler();
-  }
-
-  /// Sunucudan öğrencileri çeker ve telefona yazar; ulaşılamazsa telefondakini döner.
-  /// (liste, telefondan mı geldi) döner. İkisi de yoksa hatayı fırlatır.
-  Future<(List<Ogrenci>, bool)> ogrencilerOnbellekli(ApiClient api) async {
-    try {
-      final l = await api.ogrenciler();
-      unawaited(ogrencileriSakla(l));
-      return (l, false);
-    } on ApiException catch (e) {
-      if (!e.baglanti) rethrow;
-      final c = await onbellektekiOgrenciler();
-      if (c == null) rethrow;
-      return (c, true);
-    }
-  }
-
-  /// Dersler için aynısı.
-  Future<(List<Ders>, bool)> derslerOnbellekli(ApiClient api) async {
-    try {
-      final l = await api.dersler();
-      unawaited(db.dersleriYaz(l));
-      return (l, false);
-    } on ApiException catch (e) {
-      if (!e.baglanti) rethrow;
-      final c = await db.dersler();
-      if (c.isEmpty && _sonCekim == null) rethrow;
-      return (c, true);
-    }
   }
 }

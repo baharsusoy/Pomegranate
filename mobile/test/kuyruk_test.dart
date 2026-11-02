@@ -9,12 +9,22 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 /// Sunucu yerine geçen sahte sync: çağrıları kaydeder, istenen sonucu döner.
 class SahteUzak implements SyncUzak {
-  SahteUzak({this.dersler = const [], this.ogrenciler = const [], this.baglantiYok = false, this.reddet = const {}});
+  SahteUzak({
+    this.dersler = const [],
+    this.ogrenciler = const [],
+    this.baglantiYok = false,
+    this.reddet = const {},
+    this.sunucuGecmisi = const {},
+  });
   final List<Ders> dersler;
   final List<Ogrenci> ogrenciler;
   final bool baglantiYok;
   final Set<String> reddet; // bu öğrenci numaraları reddedilir
+  final Map<int, List<YoklamaKaydi>> sunucuGecmisi;
   final gonderilenler = <YerelYoklama>[];
+
+  @override
+  Future<List<YoklamaKaydi>> gecmis(int dersId) async => sunucuGecmisi[dersId] ?? [];
 
   @override
   Future<SyncCekimi> cek() async {
@@ -129,6 +139,83 @@ void main() {
     expect((await k.onbellektekiOgrenciler())!.single.ogrenciNo, '2201');
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getStringList('kuyruk_v1'), isNull);
+  });
+
+  YoklamaKaydi sunucuKaydi(int id, Ogrenci o, DateTime t) => YoklamaKaydi(
+        yoklamaId: id,
+        ogrenciId: o.ogrenciId,
+        ogrenciNo: o.ogrenciNo,
+        adSoyad: o.adSoyad,
+        dersId: ders.dersId,
+        dersKodu: ders.dersKodu,
+        dersAdi: ders.dersAdi,
+        tarih: DateTime(t.year, t.month, t.day),
+      );
+
+  test('önce telefon: sync geçmişi de indirir; listeler sunucusuz okunur', () async {
+    await temizAc();
+    final dun = DateTime.now().subtract(const Duration(days: 1));
+    await k.senkronize(api,
+        uzak: SahteUzak(dersler: [ders], ogrenciler: [ali], sunucuGecmisi: {
+          1: [sunucuKaydi(50, ali, dun)],
+        }));
+    expect(k.hicSenkronizeEdilmedi, isFalse);
+    // Artık sunucu yok: her şey telefondan.
+    expect((await k.dersler()).single.dersKodu, 'BSM301');
+    expect((await k.ogrenci('2201'))!.adSoyad, 'Ali Kaya');
+    final hepsi = await k.kayitlar(dersId: 1);
+    expect(hepsi.single.yoklamaId, 50);
+    expect(hepsi.single.bekliyor, isFalse);
+    expect(await k.kayitlar(dersId: 1, gun: DateTime.now()), isEmpty);
+    expect((await k.kayitlar(ogrenciNo: '2201')).length, 1);
+  });
+
+  test('önce telefon: bekleyen kayıt listede görünür, gönderilip sunucudan dönünce tekrarlanmaz', () async {
+    await temizAc();
+    await k.senkronize(api, uzak: SahteUzak(dersler: [ders], ogrenciler: [ali]));
+    expect(await k.bugunVar(1, '2201'), isFalse);
+
+    await k.ekle(ders, ali); // kiosk: sunucu yok
+    var bugun = await k.kayitlar(dersId: 1, gun: DateTime.now());
+    expect(bugun.single.bekliyor, isTrue);
+    expect(bugun.single.yerel, isTrue);
+    expect(await k.bugunVar(1, '2201'), isTrue);
+
+    // Sadece push (geçmiş henüz çekilmedi): kayıt listede kalır ama artık "bekliyor" değil.
+    await k.db.gonderildiIsaretle(k.hepsi.map((y) => y.id));
+    bugun = await k.kayitlar(dersId: 1, gun: DateTime.now());
+    expect(bugun.single.bekliyor, isFalse);
+
+    // Sunucu geçmişinde de görününce tek kayıt kalır (sunucudaki).
+    await k.senkronize(api,
+        uzak: SahteUzak(dersler: [ders], ogrenciler: [ali], sunucuGecmisi: {
+          1: [sunucuKaydi(77, ali, DateTime.now())],
+        }));
+    bugun = await k.kayitlar(dersId: 1, gun: DateTime.now());
+    expect(bugun.single.yoklamaId, 77);
+    expect(bugun.single.yerel, isFalse);
+  });
+
+  test('önce telefon: telefonda bekleyen kayıt sunucusuz silinebilir', () async {
+    await temizAc();
+    await k.senkronize(api, uzak: SahteUzak(dersler: [ders], ogrenciler: [ali]));
+    await k.ekle(ders, ali);
+    final kayit = (await k.kayitlar(dersId: 1)).single;
+    await k.kayitSil(ApiClient('http://127.0.0.1:1'), kayit); // sunucuya gitmez
+    expect(await k.kayitlar(dersId: 1), isEmpty);
+    expect(k.hepsi, isEmpty);
+  });
+
+  test('sunucuda silinen ders telefondan da kalkar (geçmişiyle)', () async {
+    await temizAc();
+    await k.senkronize(api,
+        uzak: SahteUzak(dersler: [ders], ogrenciler: [ali], sunucuGecmisi: {
+          1: [sunucuKaydi(5, ali, DateTime.now())],
+        }));
+    expect(await k.kayitlar(), isNotEmpty);
+    await k.senkronize(api, uzak: SahteUzak(ogrenciler: [ali]));
+    expect(await k.dersler(), isEmpty);
+    expect(await k.kayitlar(), isEmpty);
   });
 
   test('aynı yüz kontrolü: kendisi hariç en yakın öğrenci', () {

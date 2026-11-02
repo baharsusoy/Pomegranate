@@ -30,21 +30,17 @@ class _AyarlarScreenState extends State<AyarlarScreen> {
   void initState() {
     super.initState();
     _kuyruk.addListener(_kuyrukDegisti);
+    _vektorSay();
   }
 
   void _kuyrukDegisti() {
     if (mounted) setState(() {});
   }
 
-  /// Tek tuş sync: sunucudan ders/öğrenci çek, bekleyen yoklamaları gönder.
+  /// Tek tuş sync: sunucudan ders/öğrenci/geçmiş çek, bekleyen yoklamaları gönder.
   Future<void> _senkronize() async {
-    final r = await _kuyruk.senkronize(apiOf(context));
-    if (!mounted) return;
-    if (r.hata != null && r.dersSayisi == null) {
-      hataGoster(context, r.hata!);
-    } else {
-      bilgiGoster(context, r.ozet);
-    }
+    await senkronizeEt(context);
+    await _vektorSay();
   }
 
   @override
@@ -78,21 +74,22 @@ class _AyarlarScreenState extends State<AyarlarScreen> {
     }
   }
 
+  /// Yüz verilerini yenilemek = sync (öğrenciler vektörleriyle birlikte telefona iner).
   Future<void> _yenile() async {
     setState(() => _yenileniyor = true);
-    try {
-      final l = await apiOf(context).ogrenciler();
-      await _kuyruk.ogrencileriSakla(l); // çevrimdışı kiosk için
-      if (!mounted) return;
-      setState(() {
-        _vektorSayisi = l.where((o) => o.vektor != null).length;
-        _sonEsitleme = DateTime.now();
-      });
-    } catch (e) {
-      if (mounted) hataGoster(context, e);
-    } finally {
-      if (mounted) setState(() => _yenileniyor = false);
-    }
+    await senkronizeEt(context);
+    await _vektorSay();
+    if (mounted) setState(() => _yenileniyor = false);
+  }
+
+  /// Telefondaki öğrencilerden yüzü kayıtlı olanların sayısı.
+  Future<void> _vektorSay() async {
+    final l = await _kuyruk.ogrenciler();
+    if (!mounted) return;
+    setState(() {
+      _vektorSayisi = l.where((o) => o.vektor != null).length;
+      _sonEsitleme = _kuyruk.onbellekZamani;
+    });
   }
 
   @override
@@ -243,7 +240,7 @@ class _AyarlarScreenState extends State<AyarlarScreen> {
             reddedilen: _kuyruk.reddedilen.length,
             sonSync: _kuyruk.sonSync,
             onbellek: _kuyruk.onbellekZamani,
-            gonderiliyor: _kuyruk.gonderiyor,
+            gonderiliyor: _kuyruk.gonderiyor || _kuyruk.senkronizeEdiliyor,
             onSync: _senkronize,
             onEskileriSil: () async {
               if (await onayla(context, 'Eski yoklamaları sil',
@@ -304,8 +301,8 @@ class _SyncKarti extends StatelessWidget {
             : 'Henüz senkronize edilmedi';
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Text(
-        'Dersler, öğrenciler ve yoklamalar telefondaki veritabanında (SQLite) durur. İnternet yokken de yoklama alınır; '
-        'tek tuşla sunucuyla eşitlenir.',
+        'Dersler, öğrenciler ve yoklama geçmişi telefondaki veritabanında (SQLite) durur. Uygulama sunucu kapalıyken de '
+        'açılır ve yoklama alır; tek tuşla sunucuyla eşitlenir.',
         style: TextStyle(fontSize: 13, height: 1.4, color: c.muted),
       ),
       const SizedBox(height: 10),

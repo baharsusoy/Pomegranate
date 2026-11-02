@@ -47,17 +47,24 @@ lib/
   screens/                  7 ekran + öğrenci seçici
 ```
 
-## Ekran ↔ endpoint
+## Ekran ↔ veri
 
-| Ekran | Endpoint |
-|---|---|
-| Dersler | `GET/POST /courses`, ders başına `GET /attendance/{dersId}` (bugünkü sayı) |
-| Ders detayı | `GET /attendance/{id}`, `/attendance/{id}/date?tarih=`, `/attendance/course/{id}/all`, `DELETE /attendance/{yoklamaId}`, `DELETE /courses/{id}` |
-| Kiosk | `GET /students` (vektörler), `POST /attendance/scan` |
-| Öğrenciler | `GET /students` (arama ve filtre telefonda yapılır) |
-| Öğrenci kaydı | `POST /students/enroll`, yeniden tanıtmada `PUT /students/{no}` |
-| Öğrenci detayı | `GET /students/{no}`, `GET /attendance/student/{no}`, `PUT`, `DELETE /students/{ogrenciId}` |
-| Ayarlar | `/actuator/health` (yoksa `GET /courses`) |
+Bütün ekranlar **yalnızca telefondaki SQLite'tan okur**; sunucu kapalıyken de uygulama açılır.
+Sunucu sadece sync'te ve sunucunun numara vermesi gereken işlemlerde kullanılır.
+
+| Ekran | Okuma (telefondan) | Sunucu gerektiren işlem |
+|---|---|---|
+| Dersler | dersler, bugünkü katılım | ders ekleme (`POST /courses`) |
+| Ders detayı | bugün / tarih / tüm geçmiş | sunucudaki kaydı silme, ders silme |
+| Kiosk | öğrenciler + yüz vektörleri, bugünkü sayı | yok: yoklama telefona yazılır, arka planda gönderilir |
+| Öğrenciler | öğrenci listesi | yok |
+| Öğrenci kaydı | aynı yüz kontrolü | kayıt / yeniden tanıtma |
+| Öğrenci detayı | öğrenci, yoklama geçmişi | ad düzenleme, silme |
+| Devam raporu | dersin geçmişi + öğrenciler | yok |
+
+Sync (`Ayarlar → Senkronize et`, açılışta arka planda bir kez, listeyi aşağı çekince):
+`GET /courses` + `GET /students` → bekleyen yoklamalar `POST /attendance/scan` →
+her ders için `GET /attendance/course/{id}/all`.
 
 ## Yüz verisi formatı
 
@@ -86,11 +93,12 @@ gönderir.
   gelmeyenleri %0 olarak gösterir.
 - **Canlılık kontrolü (Ayarlar'dan açılır):** Tanınan öğrenciden gözlerini kısaca kapatıp
   açması istenir; ekrandaki bir fotoğraf bu adımı geçemez.
-- **Telefonda veritabanı + tek tuş sync:** Dersler, öğrenciler (yüz vektörleriyle) ve
-  yoklamalar telefondaki SQLite veritabanında (`pomegranate.db`, `sqflite`) durur. Sunucuya
-  ulaşılamazsa Dersler ve Kiosk telefondaki veriyle çalışır, yoklamalar telefona yazılır.
-  Ayarlar → **Senkronize et** önce sunucudan ders/öğrenci çeker (pull), sonra bekleyen
-  yoklamaları gönderir (push). Uygulama açıkken bekleyenler 20 sn'de bir de denenir.
+- **Önce telefon (SQLite) + tek tuş sync:** Dersler, öğrenciler (yüz vektörleriyle), yoklama
+  geçmişi ve telefonda alınan yoklamalar telefondaki SQLite veritabanında (`pomegranate.db`,
+  `sqflite`) durur ve bütün ekranlar oradan okur. İlk kurulumda sunucu açıkken **bir kez**
+  senkronize etmek gerekir; sonra uygulama sunucusuz açılır. Kiosk yoklamayı anında telefona
+  yazar, gönderilmemiş kayıtlar listelerde "Bekliyor" rozetiyle görünür. Uygulama açıkken
+  bekleyenler 20 sn'de bir de denenir.
   Her yoklamanın telefonda üretilmiş bir UUID'si var; sunucu aynı kaydı iki kez alırsa çift
   kayıt açmamalı.
 

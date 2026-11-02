@@ -5,6 +5,7 @@ import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 
 import '../face/face_service.dart';
+import '../kuyruk.dart';
 import '../models/models.dart';
 import '../settings.dart';
 import '../theme/app_theme.dart';
@@ -182,12 +183,8 @@ class _OgrenciKayitScreenState extends State<OgrenciKayitScreen> {
 
   /// Bu yüz başka bir öğrenci olarak zaten kayıtlıysa sorar. Devam edilecekse true.
   Future<bool> _ayniYuzKontrol(String no) async {
-    final List<Ogrenci> hepsi;
-    try {
-      hepsi = await apiOf(context).ogrenciler();
-    } catch (_) {
-      return true; // kontrol yapılamadı; kaydı engellemeyelim, sunucu hatası kayıtta zaten görünür
-    }
+    // Telefondaki öğrencilerle karşılaştırılır (sunucu beklenmez).
+    final hepsi = await YoklamaKuyrugu.instance.ogrenciler();
     if (!mounted) return false;
     final esik = AppScope.read(context).esik;
     (Ogrenci, double)? enIyi;
@@ -225,11 +222,11 @@ class _OgrenciKayitScreenState extends State<OgrenciKayitScreen> {
     final yuz = YuzVektoru(List.of(_vektorler));
     try {
       final api = apiOf(context);
-      if (_guncelleme) {
-        await api.ogrenciGuncelle(widget.mevcut!.ogrenciNo, yuz: yuz);
-      } else {
-        await api.ogrenciKaydet(no, ad, yuz);
-      }
+      // Kayıt sunucu ister (öğrenci numarasını sunucu verir); sonra telefona da yazılır.
+      final kaydedilen = _guncelleme
+          ? await api.ogrenciGuncelle(widget.mevcut!.ogrenciNo, yuz: yuz)
+          : await api.ogrenciKaydet(no, ad, yuz);
+      await YoklamaKuyrugu.instance.ogrenciKaydedildi(kaydedilen);
       if (!mounted) return;
       bilgiGoster(context, _guncelleme ? 'Yüz verisi güncellendi: $ad' : 'Sisteme kaydedildi: $ad');
       Navigator.pop(context, true);

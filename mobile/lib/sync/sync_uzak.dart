@@ -12,7 +12,8 @@ import '../models/models.dart';
 //  Başka hiçbir dosyaya (ekranlar, kuyruk, veritabanı) dokunmak gerekmez.
 // =====================================================================================
 
-/// false: sync, mevcut 14 endpoint'le yapılır (GET /courses, GET /students, POST /attendance/scan).
+/// false: sync, mevcut endpoint'lerle yapılır (GET /courses, GET /students,
+///        GET /attendance/course/{id}/all, POST /attendance/scan).
 /// true : backend'deki toplu sync endpoint'leri kullanılır.
 const bool yeniSyncEndpointleriVar = false;
 
@@ -23,6 +24,9 @@ abstract class SyncUzak {
 
   /// Bekleyen yoklamaları gönderir. Hangileri kabul edildi, hangileri reddedildi döner.
   Future<GonderimSonucu> gonder(List<YerelYoklama> kayitlar);
+
+  /// Bir dersin sunucudaki tüm yoklama geçmişi (telefondaki listeler ve rapor için).
+  Future<List<YoklamaKaydi>> gecmis(int dersId);
 
   factory SyncUzak(ApiClient api) => yeniSyncEndpointleriVar ? TopluSyncUzak(api) : MevcutEndpointSyncUzak(api);
 }
@@ -63,6 +67,9 @@ class MevcutEndpointSyncUzak implements SyncUzak {
   }
 
   @override
+  Future<List<YoklamaKaydi>> gecmis(int dersId) => api.dersGecmisi(dersId);
+
+  @override
   Future<GonderimSonucu> gonder(List<YerelYoklama> kayitlar) async {
     final s = GonderimSonucu();
     for (final y in kayitlar) {
@@ -95,6 +102,9 @@ class TopluSyncUzak implements SyncUzak {
     final (dersler, ogrenciler) = await api.syncCek();
     return SyncCekimi(dersler, ogrenciler);
   }
+
+  @override
+  Future<List<YoklamaKaydi>> gecmis(int dersId) => api.dersGecmisi(dersId);
 
   @override
   Future<GonderimSonucu> gonder(List<YerelYoklama> kayitlar) async {

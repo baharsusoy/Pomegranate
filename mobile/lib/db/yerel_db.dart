@@ -7,14 +7,14 @@ import '../models/models.dart';
 
 /// Telefondaki SQLite veritabanı (pomegranate.db).
 ///
-/// Sunucunun (Postgres) küçük bir kopyası: dersler, öğrenciler (yüz vektörleriyle) ve
-/// telefonda alınıp henüz sunucuya gitmemiş yoklamalar. Sync düğmesi önce sunucudan
-/// ders/öğrenci çeker (pull), sonra bekleyen yoklamaları gönderir (push).
+/// Sunucunun (Postgres) küçük bir kopyası: dersler, öğrenciler (yüz vektörleriyle), sunucudaki
+/// yoklama geçmişi ve telefonda alınıp henüz sunucuya gitmemiş yoklamalar. Ekranlar yalnızca
+/// buradan okur; sunucuyla sadece sync konuşur.
 class YerelDb {
   YerelDb._(this._db);
   final Database _db;
 
-  static const surum = 1;
+  static const surum = 2;
 
   /// [factory] ve [yol] testler için (sqflite_common_ffi + inMemoryDatabasePath).
   static Future<YerelDb> ac({DatabaseFactory? factory, String? yol}) async {
@@ -22,7 +22,7 @@ class YerelDb {
     final dosya = yol ?? p.join(await f.getDatabasesPath(), 'pomegranate.db');
     final db = await f.openDatabase(
       dosya,
-      options: OpenDatabaseOptions(version: surum, onCreate: _olustur),
+      options: OpenDatabaseOptions(version: surum, onCreate: _olustur, onUpgrade: _yukselt),
     );
     return YerelDb._(db);
   }
@@ -59,7 +59,33 @@ class YerelDb {
       )''');
     b.execute('CREATE INDEX yoklama_senkron ON yoklamalar (senkron)');
     b.execute('CREATE TABLE meta (anahtar TEXT PRIMARY KEY, deger TEXT)');
+    _gecmisTablosu(b);
     await b.commit(noResult: true);
+  }
+
+  static Future<void> _yukselt(Database db, int eski, int yeni) async {
+    if (eski < 2) {
+      final b = db.batch();
+      _gecmisTablosu(b);
+      await b.commit(noResult: true);
+    }
+  }
+
+  /// v2: sunucudaki yoklamaların kopyası (sync'te ders ders yenilenir).
+  static void _gecmisTablosu(Batch b) {
+    b.execute('''
+      CREATE TABLE gecmis (
+        yoklama_id INTEGER PRIMARY KEY,
+        ders_id    INTEGER NOT NULL,
+        ders_kodu  TEXT NOT NULL,
+        ders_adi   TEXT NOT NULL,
+        ogrenci_id INTEGER NOT NULL,
+        ogrenci_no TEXT NOT NULL,
+        ad_soyad   TEXT NOT NULL,
+        tarih      TEXT NOT NULL
+      )''');
+    b.execute('CREATE INDEX gecmis_ders ON gecmis (ders_id, tarih)');
+    b.execute('CREATE INDEX gecmis_ogrenci ON gecmis (ogrenci_no)');
   }
 
   Future<void> kapat() => _db.close();
@@ -79,6 +105,19 @@ class YerelDb {
   Future<List<Ders>> dersler() async => (await _db.query('dersler', orderBy: 'ders_kodu'))
       .map((r) => Ders(dersId: r['ders_id'] as int, dersKodu: r['ders_kodu'] as String, dersAdi: r['ders_adi'] as String))
       .toList();
+
+  Future<void> dersYaz(Ders d) => _db.insert(
+        'dersler',
+        {'ders_id': d.dersId, 'ders_kodu': d.dersKodu, 'ders_adi': d.dersAdi},
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+
+  /// Dersi ve ona ait geçmiş/bekleyen yoklamaları telefondan siler.
+  Future<void> dersSil(int dersId) => _db.transaction((t) async {
+        await t.delete('dersler', where: 'ders_id = ?', whereArgs: [dersId]);
+        await t.delete('gecmis', where: 'ders_id = ?', whereArgs: [dersId]);
+        await t.delete('yoklamalar', where: 'ders_id = ?', whereArgs: [dersId]);
+      });
 
   Future<void> ogrencileriYaz(List<Ogrenci> l) => _db.transaction((t) async {
         await t.delete('ogrenciler');
@@ -101,6 +140,120 @@ class YerelDb {
             yuzVeri: r['yuz_veri'] as String?,
           ))
       .toList();
+
+  Future<Ogrenci?> ogrenci(String no) async {
+    final r = await _db.query('ogrenciler', where: 'ogrenci_no = ?', whereArgs: [no]);
+    if (r.isEmpty) return null;
+    return Ogrenci(
+      ogrenciId: r.first['ogrenci_id'] as int,
+      ogrenciNo: r.first['ogrenci_no'] as String,
+      adSoyad: r.first['ad_soyad'] as String,
+      yuzVeri: r.first['yuz_veri'] as String?,
+    );
+  }
+
+  Future<void> ogrenciYaz(Ogrenci o) => _db.transaction((t) async {
+        // Aynı numarayla farklı id'li eski bir satır varsa önce o gitsin (UNIQUE ogrenci_no).
+        await t.delete('ogrenciler', where: 'ogrenci_no = ? AND ogrenci_id <> ?', whereArgs: [o.ogrenciNo, o.ogrenciId]);
+        await t.insert(
+          'ogrenciler',
+          {'ogrenci_id': o.ogrenciId, 'ogrenci_no': o.ogrenciNo, 'ad_soyad': o.adSoyad, 'yuz_veri': o.yuzVeri},
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+        await t.update('gecmis', {'ad_soyad': o.adSoyad}, where: 'ogrenci_no = ?', whereArgs: [o.ogrenciNo]);
+      });
+
+  /// Öğrenciyi ve ona ait geçmiş/bekleyen yoklamaları telefondan siler.
+  Future<void> ogrenciSil(String no) => _db.transaction((t) async {
+        await t.delete('ogrenciler', where: 'ogrenci_no = ?', whereArgs: [no]);
+        await t.delete('gecmis', where: 'ogrenci_no = ?', whereArgs: [no]);
+        await t.delete('yoklamalar', where: 'ogrenci_no = ?', whereArgs: [no]);
+      });
+
+  // ---------- Sunucudaki yoklama geçmişinin kopyası ----------
+
+  /// Bir dersin geçmişini sunucudan gelen listeyle değiştirir.
+  Future<void> gecmisYaz(int dersId, List<YoklamaKaydi> l) => _db.transaction((t) async {
+        await t.delete('gecmis', where: 'ders_id = ?', whereArgs: [dersId]);
+        final b = t.batch();
+        for (final k in l) {
+          b.insert(
+            'gecmis',
+            {
+              'yoklama_id': k.yoklamaId,
+              'ders_id': k.dersId,
+              'ders_kodu': k.dersKodu,
+              'ders_adi': k.dersAdi,
+              'ogrenci_id': k.ogrenciId,
+              'ogrenci_no': k.ogrenciNo,
+              'ad_soyad': k.adSoyad,
+              'tarih': isoTarih(k.tarih),
+            },
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+        }
+        await b.commit(noResult: true);
+      });
+
+  /// Sunucuda artık olmayan derslerin geçmişini temizler.
+  Future<void> sahipsizGecmisiSil() => _db.delete('gecmis', where: 'ders_id NOT IN (SELECT ders_id FROM dersler)');
+
+  Future<void> gecmisKaydiSil(int yoklamaId) => _db.delete('gecmis', where: 'yoklama_id = ?', whereArgs: [yoklamaId]);
+
+  /// Ekranların gösterdiği yoklama listesi: sunucudaki geçmiş + telefonda alınmış ama sunucu
+  /// kopyasında henüz görünmeyen kayıtlar (bekleyenler `bekliyor = true`). Reddedilenler hariç.
+  Future<List<YoklamaKaydi>> kayitlar({int? dersId, String? ogrenciNo, DateTime? gun}) async {
+    final gw = <String>[], yw = <String>[];
+    final ga = <Object?>[], ya = <Object?>[];
+    if (dersId != null) {
+      gw.add('g.ders_id = ?');
+      ga.add(dersId);
+      yw.add('y.ders_id = ?');
+      ya.add(dersId);
+    }
+    if (ogrenciNo != null) {
+      gw.add('g.ogrenci_no = ?');
+      ga.add(ogrenciNo);
+      yw.add('y.ogrenci_no = ?');
+      ya.add(ogrenciNo);
+    }
+    if (gun != null) {
+      gw.add('g.tarih = ?');
+      ga.add(isoTarih(gun));
+      yw.add('y.gun = ?');
+      ya.add(isoTarih(gun));
+    }
+    String w(List<String> l) => l.isEmpty ? '' : ' AND ${l.join(' AND ')}';
+    final r = await _db.rawQuery('''
+      SELECT g.yoklama_id, g.ogrenci_id, g.ogrenci_no, g.ad_soyad, g.ders_id, g.ders_kodu, g.ders_adi,
+             g.tarih, NULL AS yerel_id, 0 AS bekliyor
+        FROM gecmis g WHERE 1 = 1${w(gw)}
+      UNION ALL
+      SELECT 0, COALESCE(o.ogrenci_id, 0), y.ogrenci_no, y.ad_soyad, y.ders_id, y.ders_kodu,
+             COALESCE(d.ders_adi, ''), y.gun, y.id, CASE WHEN y.senkron = 0 THEN 1 ELSE 0 END
+        FROM yoklamalar y
+        LEFT JOIN ogrenciler o ON o.ogrenci_no = y.ogrenci_no
+        LEFT JOIN dersler d ON d.ders_id = y.ders_id
+       WHERE y.senkron IN (0, 1)${w(yw)}
+         AND NOT EXISTS (SELECT 1 FROM gecmis x
+                          WHERE x.ders_id = y.ders_id AND x.ogrenci_no = y.ogrenci_no AND x.tarih = y.gun)
+      ORDER BY 8 DESC, 4
+    ''', [...ga, ...ya]);
+    return r
+        .map((m) => YoklamaKaydi(
+              yoklamaId: m['yoklama_id'] as int,
+              ogrenciId: m['ogrenci_id'] as int,
+              ogrenciNo: m['ogrenci_no'] as String,
+              adSoyad: m['ad_soyad'] as String,
+              dersId: m['ders_id'] as int,
+              dersKodu: m['ders_kodu'] as String,
+              dersAdi: m['ders_adi'] as String,
+              tarih: DateTime.parse(m['tarih'] as String),
+              yerelId: m['yerel_id'] as String?,
+              bekliyor: (m['bekliyor'] as int) == 1,
+            ))
+        .toList();
+  }
 
   // ---------- Yoklamalar ----------
 

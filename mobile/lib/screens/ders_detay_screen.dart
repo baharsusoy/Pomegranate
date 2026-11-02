@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../kuyruk.dart';
 import '../models/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/nar_widgets.dart';
@@ -8,8 +9,8 @@ import 'rapor_screen.dart';
 
 enum _Gorunum { bugun, tarih, tumu }
 
-/// 2 · Ders detayı — /attendance/{id}, /attendance/{id}/date, /attendance/course/{id}/all,
-/// DELETE /attendance/{yoklamaId}, DELETE /courses/{id}.
+/// 2 · Ders detayı — yoklama listeleri telefondaki veritabanından okunur.
+/// Kayıt silme (DELETE /attendance/{yoklamaId}) ve ders silme (DELETE /courses/{id}) sunucu ister.
 class DersDetayScreen extends StatefulWidget {
   const DersDetayScreen({super.key, required this.ders});
 
@@ -20,35 +21,33 @@ class DersDetayScreen extends StatefulWidget {
 }
 
 class _DersDetayScreenState extends State<DersDetayScreen> {
+  final _kuyruk = YoklamaKuyrugu.instance;
   _Gorunum _gorunum = _Gorunum.bugun;
   DateTime _tarih = DateTime.now();
   List<YoklamaKaydi>? _liste;
-  Object? _hata;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _yukle());
+    _kuyruk.addListener(_yukle);
+    _yukle();
   }
 
+  @override
+  void dispose() {
+    _kuyruk.removeListener(_yukle);
+    super.dispose();
+  }
+
+  /// Sadece telefondaki veritabanından okur (sunucudaki geçmiş + telefonda bekleyenler).
   Future<void> _yukle() async {
-    setState(() {
-      _liste = null;
-      _hata = null;
-    });
-    final api = apiOf(context);
     final id = widget.ders.dersId;
-    try {
-      final l = switch (_gorunum) {
-        _Gorunum.bugun => await api.bugunkuYoklama(id),
-        _Gorunum.tarih => await api.tarihtekiYoklama(id, _tarih),
-        _Gorunum.tumu => await api.dersGecmisi(id),
-      };
-      l.sort((a, b) => b.tarih.compareTo(a.tarih));
-      if (mounted) setState(() => _liste = l);
-    } catch (e) {
-      if (mounted) setState(() => _hata = e);
-    }
+    final l = switch (_gorunum) {
+      _Gorunum.bugun => await _kuyruk.kayitlar(dersId: id, gun: DateTime.now()),
+      _Gorunum.tarih => await _kuyruk.kayitlar(dersId: id, gun: _tarih),
+      _Gorunum.tumu => await _kuyruk.kayitlar(dersId: id),
+    };
+    if (mounted) setState(() => _liste = l);
   }
 
   Future<void> _gorunumSec(_Gorunum g) async {
@@ -70,8 +69,8 @@ class _DersDetayScreenState extends State<DersDetayScreen> {
     if (!await onayla(context, 'Kaydı sil', '${k.adSoyad} için ${tarihOrta(k.tarih)} yoklaması silinsin mi?')) return;
     if (!mounted) return;
     try {
-      await apiOf(context).yoklamaSil(k.yoklamaId);
-      _yukle();
+      // Sunucudaki kayıt sunucudan da silinir (sunucu gerekir); telefonda bekleyen kayıt sadece telefondan.
+      await _kuyruk.kayitSil(apiOf(context), k);
     } catch (e) {
       if (mounted) hataGoster(context, e);
     }
@@ -89,6 +88,7 @@ class _DersDetayScreenState extends State<DersDetayScreen> {
     try {
       // Önce yoklamalar, sonra ders (backend foreign key hatası vermesin diye).
       final n = await apiOf(context).dersSilTumuyle(widget.ders.dersId);
+      await _kuyruk.dersSilindi(widget.ders.dersId);
       if (!mounted) return;
       bilgiGoster(context, '${widget.ders.dersKodu} silindi ($n yoklama kaydıyla birlikte)');
       Navigator.pop(context);
@@ -143,7 +143,6 @@ class _DersDetayScreenState extends State<DersDetayScreen> {
                   borderRadius: BorderRadius.circular(20),
                   onTap: () async {
                     await Navigator.push(context, MaterialPageRoute(builder: (_) => KioskScreen(ders: widget.ders)));
-                    if (_gorunum == _Gorunum.bugun) _yukle();
                   },
                   child: Padding(
                     padding: const EdgeInsets.all(16),
@@ -186,9 +185,7 @@ class _DersDetayScreenState extends State<DersDetayScreen> {
           ]),
         ),
         Expanded(
-          child: _hata != null
-              ? BosDurum(metin: _hata.toString(), hata: true, onTekrar: _yukle)
-              : _liste == null
+          child: _liste == null
                   ? Center(child: CircularProgressIndicator(color: c.accent))
                   : _liste!.isEmpty
                       ? const BosDurum(metin: 'Bu görünümde yoklama kaydı yok.')
@@ -213,6 +210,7 @@ class _DersDetayScreenState extends State<DersDetayScreen> {
                                     ),
                                   ]),
                                 ),
+                                if (k.bekliyor) Rozet('Bekliyor', renk: c.muted, zemin: c.chip),
                                 IconButton(
                                   tooltip: 'Hatalı kaydı sil',
                                   onPressed: () => _kayitSil(k),

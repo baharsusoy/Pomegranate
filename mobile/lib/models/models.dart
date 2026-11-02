@@ -60,11 +60,20 @@ class YoklamaKaydi {
     required this.dersKodu,
     required this.dersAdi,
     required this.tarih,
+    this.yerelId,
+    this.bekliyor = false,
   });
 
+  /// Sunucudaki kayıt için yoklamaId > 0. Telefonda alınmış kayıtta 0, [yerelId] dolu.
   final int yoklamaId, ogrenciId, dersId;
   final String ogrenciNo, adSoyad, dersKodu, dersAdi;
   final DateTime tarih;
+  final String? yerelId;
+
+  /// Telefonda alındı, sunucuya henüz gitmedi.
+  final bool bekliyor;
+
+  bool get yerel => yerelId != null;
 
   factory YoklamaKaydi.fromJson(Map<String, dynamic> j) => YoklamaKaydi(
         yoklamaId: (j['yoklamaId'] as num).toInt(),

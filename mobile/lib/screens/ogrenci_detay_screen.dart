@@ -1,12 +1,13 @@
 import 'package:flutter/material.dart';
 
+import '../kuyruk.dart';
 import '../models/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/nar_widgets.dart';
 import 'ogrenci_kayit_screen.dart';
 
-/// 6 · Öğrenci detayı — GET /students/{no}, GET /attendance/student/{no},
-/// PUT /students/{no} (ad düzenle), DELETE /students/{ogrenciId}.
+/// 6 · Öğrenci detayı — telefondaki veritabanından okur.
+/// Ad düzenleme (PUT /students/{no}) ve silme (DELETE /students/{ogrenciId}) sunucu ister.
 class OgrenciDetayScreen extends StatefulWidget {
   const OgrenciDetayScreen({super.key, required this.ogrenciNo});
 
@@ -17,32 +18,34 @@ class OgrenciDetayScreen extends StatefulWidget {
 }
 
 class _OgrenciDetayScreenState extends State<OgrenciDetayScreen> {
+  final _kuyruk = YoklamaKuyrugu.instance;
   Ogrenci? _o;
   List<YoklamaKaydi>? _gecmis;
-  Object? _hata;
+  bool _yuklendi = false;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _yukle());
+    _kuyruk.addListener(_yukle);
+    _yukle();
   }
 
+  @override
+  void dispose() {
+    _kuyruk.removeListener(_yukle);
+    super.dispose();
+  }
+
+  /// Sadece telefondaki veritabanından okur.
   Future<void> _yukle() async {
-    final api = apiOf(context);
-    try {
-      final o = await api.ogrenci(widget.ogrenciNo);
-      final g = await api.ogrenciGecmisi(widget.ogrenciNo);
-      g.sort((a, b) => b.tarih.compareTo(a.tarih));
-      if (mounted) {
-        setState(() {
-          _o = o;
-          _gecmis = g;
-          _hata = null;
-        });
-      }
-    } catch (e) {
-      if (mounted) setState(() => _hata = e);
-    }
+    final o = await _kuyruk.ogrenci(widget.ogrenciNo);
+    final g = await _kuyruk.kayitlar(ogrenciNo: widget.ogrenciNo);
+    if (!mounted) return;
+    setState(() {
+      _o = o;
+      _gecmis = g;
+      _yuklendi = true;
+    });
   }
 
   Future<void> _duzenle() async {
@@ -64,8 +67,9 @@ class _OgrenciDetayScreenState extends State<OgrenciDetayScreen> {
     ctrl.dispose();
     if (yeni == null || yeni.isEmpty || yeni == o.adSoyad || !mounted) return;
     try {
-      await apiOf(context).ogrenciGuncelle(o.ogrenciNo, adSoyad: yeni);
-      _yukle();
+      // Ad değiştirmek sunucu ister; sonra telefondaki kopya da güncellenir.
+      final g = await apiOf(context).ogrenciGuncelle(o.ogrenciNo, adSoyad: yeni);
+      await _kuyruk.ogrenciKaydedildi(g);
     } catch (e) {
       if (mounted) hataGoster(context, e);
     }
@@ -86,6 +90,7 @@ class _OgrenciDetayScreenState extends State<OgrenciDetayScreen> {
     try {
       // Önce yoklamalar, sonra öğrenci (backend foreign key hatası vermesin diye).
       final silinen = await apiOf(context).ogrenciSilTumuyle(o);
+      await _kuyruk.ogrenciSilindi(o.ogrenciNo);
       if (!mounted) return;
       bilgiGoster(context, '${o.adSoyad} silindi${silinen > 0 ? ' ($silinen yoklama kaydıyla birlikte)' : ''}');
       Navigator.pop(context);
@@ -99,13 +104,13 @@ class _OgrenciDetayScreenState extends State<OgrenciDetayScreen> {
     final c = context.nar;
     final o = _o;
 
-    if (_hata != null || o == null) {
+    if (o == null) {
       return Scaffold(
         body: Column(children: [
           NarHeader(padding: const EdgeInsets.fromLTRB(12, 16, 12, 16), children: const [GeriSatiri()]),
           Expanded(
-            child: _hata != null
-                ? BosDurum(metin: _hata.toString(), hata: true, onTekrar: _yukle)
+            child: _yuklendi
+                ? const BosDurum(metin: 'Bu öğrenci telefonda yok. Silinmiş olabilir; senkronize etmeyi dene.')
                 : Center(child: CircularProgressIndicator(color: c.accent)),
           ),
         ]),
@@ -173,7 +178,6 @@ class _OgrenciDetayScreenState extends State<OgrenciDetayScreen> {
                   ),
                   onPressed: () async {
                     await Navigator.push(context, MaterialPageRoute(builder: (_) => OgrenciKayitScreen(mevcut: o)));
-                    _yukle();
                   },
                   child: Text(o.yuzKayitli ? 'Yeniden tanıt' : 'Yüz tanıt',
                       style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600)),
@@ -217,7 +221,9 @@ class _OgrenciDetayScreenState extends State<OgrenciDetayScreen> {
                             Text(k.dersKodu, style: NarText.mono(12, color: c.muted)),
                           ]),
                         ),
-                        Rozet('Var', renk: c.ok, zemin: c.okBg),
+                        k.bekliyor
+                            ? Rozet('Bekliyor', renk: c.muted, zemin: c.chip)
+                            : Rozet('Var', renk: c.ok, zemin: c.okBg),
                       ]),
                     );
                   },
