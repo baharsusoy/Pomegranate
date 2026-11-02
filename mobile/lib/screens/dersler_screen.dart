@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../kuyruk.dart';
 import '../models/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/nar_widgets.dart';
@@ -28,12 +29,22 @@ class _DerslerScreenState extends State<DerslerScreen> {
   Future<void> _yukle() async {
     final api = apiOf(context);
     try {
-      final d = await api.dersler();
+      // Sunucuya ulaşılamazsa telefondaki veritabanındaki dersler gösterilir.
+      final (d, cevrimdisi) = await YoklamaKuyrugu.instance.derslerOnbellekli(api);
       if (!mounted) return;
       setState(() {
         _dersler = d;
         _hata = null;
       });
+      if (cevrimdisi) {
+        bilgiGoster(context, 'Sunucuya ulaşılamadı · telefondaki dersler gösteriliyor');
+        setState(() {
+          for (final x in d) {
+            _bugun[x.dersId] = YoklamaKuyrugu.instance.bekleyenSayisi(x.dersId);
+          }
+        });
+        return;
+      }
       // Bugünkü katılım sayıları (backend'de toplu endpoint yok, ders başına bir istek).
       await Future.wait(d.map((x) async {
         try {

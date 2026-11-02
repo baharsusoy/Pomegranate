@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../db/yerel_db.dart';
 import '../models/models.dart';
 
 class ApiException implements Exception {
@@ -137,6 +138,40 @@ class ApiClient {
       _liste(_u('/attendance/student/${Uri.encodeComponent(no)}'));
 
   Future<void> yoklamaSil(int yoklamaId) => _send(() => http.delete(_u('/attendance/$yoklamaId')));
+
+  // ---------- Toplu sync (TASLAK) ----------
+  // Backend'de henüz yok. Endpoint'ler gelince URL'leri ve alan adlarını onlara göre düzelt,
+  // sonra sync/sync_uzak.dart içinde `yeniSyncEndpointleriVar = true` yap.
+
+  /// TASLAK · GET /api/sync/pull
+  /// Beklenen yanıt: {"dersler": [Ders...], "ogrenciler": [Ogrenci...]}
+  /// (Ders ve Ogrenci, GET /courses ve GET /students'taki alan adlarıyla.)
+  Future<(List<Ders>, List<Ogrenci>)> syncCek() async {
+    final b = await _send(() => http.get(_u('/sync/pull'))) as Map;
+    final dersler = (b['dersler'] as List).map((e) => Ders.fromJson(e as Map<String, dynamic>)).toList();
+    final ogrenciler = (b['ogrenciler'] as List).map((e) => Ogrenci.fromJson(e as Map<String, dynamic>)).toList();
+    return (dersler, ogrenciler);
+  }
+
+  /// TASLAK · POST /api/sync/push
+  /// Gönderilen: {"yoklamalar": [{"id": "<uuid>", "dersId": 3, "ogrenciNo": "2201", "zaman": "2026-11-01T10:15:00"}]}
+  /// Beklenen yanıt: {"kabul": ["<uuid>", ...], "red": [{"id": "<uuid>", "message": "..."}]}
+  /// Sunucu aynı id ikinci kez gelirse çift kayıt açmamalı, yine "kabul"de döndürmeli.
+  Future<(List<String>, Map<String, String>)> syncGonder(List<YerelYoklama> kayitlar) async {
+    final b = await _send(() => http.post(_u('/sync/push'),
+        headers: _json,
+        body: jsonEncode({
+          'yoklamalar': [
+            for (final y in kayitlar)
+              {'id': y.id, 'dersId': y.dersId, 'ogrenciNo': y.ogrenciNo, 'zaman': y.zaman.toIso8601String()},
+          ],
+        }))) as Map;
+    final kabul = ((b['kabul'] as List?) ?? []).map((e) => e.toString()).toList();
+    final red = {
+      for (final r in ((b['red'] as List?) ?? []).cast<Map>()) r['id'].toString(): (r['message'] ?? 'Reddedildi').toString(),
+    };
+    return (kabul, red);
+  }
 
   // ---------- Bağlantı testi ----------
   /// Spring Actuator `/actuator/health`. Gecikmeyi ms olarak döndürür.

@@ -8,7 +8,7 @@ import '../theme/app_theme.dart';
 import '../widgets/nar_widgets.dart';
 
 /// 7 · Ayarlar — sunucu adresi, bağlantı testi (/actuator/health), eşleşme eşiği,
-/// yüz verilerini yenile (GET /students), canlılık kontrolü, çevrimdışı kuyruk ve tema (varsayılan Hibrit).
+/// yüz verilerini yenile (GET /students), canlılık kontrolü, tek tuş senkronizasyon (SQLite ↔ sunucu) ve tema (varsayılan Hibrit).
 class AyarlarScreen extends StatefulWidget {
   const AyarlarScreen({super.key});
 
@@ -24,7 +24,6 @@ class _AyarlarScreenState extends State<AyarlarScreen> {
   int? _vektorSayisi;
   DateTime? _sonEsitleme;
   bool _yenileniyor = false;
-  bool _kuyrukGonderiliyor = false;
   final _kuyruk = YoklamaKuyrugu.instance;
 
   @override
@@ -37,12 +36,15 @@ class _AyarlarScreenState extends State<AyarlarScreen> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _kuyruguGonder() async {
-    setState(() => _kuyrukGonderiliyor = true);
-    final (g, kalan) = await _kuyruk.gonder(apiOf(context));
+  /// Tek tuş sync: sunucudan ders/öğrenci çek, bekleyen yoklamaları gönder.
+  Future<void> _senkronize() async {
+    final r = await _kuyruk.senkronize(apiOf(context));
     if (!mounted) return;
-    setState(() => _kuyrukGonderiliyor = false);
-    bilgiGoster(context, kalan == 0 ? '$g yoklama gönderildi' : '$g gönderildi, $kalan hâlâ bekliyor (bağlantı yok)');
+    if (r.hata != null && r.dersSayisi == null) {
+      hataGoster(context, r.hata!);
+    } else {
+      bilgiGoster(context, r.ozet);
+    }
   }
 
   @override
@@ -233,18 +235,26 @@ class _AyarlarScreenState extends State<AyarlarScreen> {
           const SizedBox(height: 22),
           Divider(height: 1, color: c.line),
           const SizedBox(height: 22),
-          const BolumBasligi('Çevrimdışı yoklama'),
+          const BolumBasligi('Senkronizasyon'),
           const SizedBox(height: 10),
-          _KuyrukKarti(
-            bugunku: _kuyruk.bugunku.length,
-            gunuGecmis: _kuyruk.gunuGecmis.length,
+          _SyncKarti(
+            bekleyen: _kuyruk.hepsi.length,
+            eskiBekleyen: _kuyruk.eskilerGonderilebilir ? 0 : _kuyruk.gunuGecmis.length,
+            reddedilen: _kuyruk.reddedilen.length,
+            sonSync: _kuyruk.sonSync,
             onbellek: _kuyruk.onbellekZamani,
-            gonderiliyor: _kuyrukGonderiliyor,
-            onGonder: _kuyruguGonder,
+            gonderiliyor: _kuyruk.gonderiyor,
+            onSync: _senkronize,
             onEskileriSil: () async {
-              if (await onayla(context, 'Gönderilemeyenleri sil',
-                  'Günü geçtiği için gönderilemeyen ${_kuyruk.gunuGecmis.length} yoklama silinsin mi? Bunları ders detayından elle eklemen gerekir.')) {
+              if (await onayla(context, 'Eski yoklamaları sil',
+                  'Önceki günlerden kalan ${_kuyruk.gunuGecmis.length} yoklama telefondan silinsin mi? Sunucuya hiç gitmeyecekler.')) {
                 await _kuyruk.gunuGecmisleriSil();
+              }
+            },
+            onReddedilenleriSil: () async {
+              if (await onayla(context, 'Reddedilenleri sil',
+                  'Sunucunun kabul etmediği ${_kuyruk.reddedilen.length} yoklama telefondan silinsin mi?')) {
+                await _kuyruk.reddedilenleriSil();
               }
             },
           ),
@@ -264,30 +274,38 @@ class _AyarlarScreenState extends State<AyarlarScreen> {
   }
 }
 
-class _KuyrukKarti extends StatelessWidget {
-  const _KuyrukKarti({
-    required this.bugunku,
-    required this.gunuGecmis,
+class _SyncKarti extends StatelessWidget {
+  const _SyncKarti({
+    required this.bekleyen,
+    required this.eskiBekleyen,
+    required this.reddedilen,
+    required this.sonSync,
     required this.onbellek,
     required this.gonderiliyor,
-    required this.onGonder,
+    required this.onSync,
     required this.onEskileriSil,
+    required this.onReddedilenleriSil,
   });
 
-  final int bugunku, gunuGecmis;
-  final DateTime? onbellek;
+  final int bekleyen, eskiBekleyen, reddedilen;
+  final DateTime? sonSync, onbellek;
   final bool gonderiliyor;
-  final VoidCallback onGonder, onEskileriSil;
+  final VoidCallback onSync, onEskileriSil, onReddedilenleriSil;
+
+  String _zaman(DateTime d) => '${tarihOrta(d)} ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
 
   @override
   Widget build(BuildContext context) {
     final c = context.nar;
-    final saat = onbellek == null
-        ? 'Yüz verileri henüz telefona alınmadı'
-        : 'Yüz verileri telefonda · ${tarihOrta(onbellek!)} ${onbellek!.hour.toString().padLeft(2, '0')}:${onbellek!.minute.toString().padLeft(2, '0')}';
+    final alt = sonSync != null
+        ? 'Son senkronizasyon · ${_zaman(sonSync!)}'
+        : onbellek != null
+            ? 'Veriler telefonda · ${_zaman(onbellek!)}'
+            : 'Henüz senkronize edilmedi';
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Text(
-        'Sunucuya ulaşılamazsa kiosk yine tanır; yoklamalar telefonda bekler ve bağlantı gelince aynı gün içinde gönderilir.',
+        'Dersler, öğrenciler ve yoklamalar telefondaki veritabanında (SQLite) durur. İnternet yokken de yoklama alınır; '
+        'tek tuşla sunucuyla eşitlenir.',
         style: TextStyle(fontSize: 13, height: 1.4, color: c.muted),
       ),
       const SizedBox(height: 10),
@@ -298,37 +316,65 @@ class _KuyrukKarti extends StatelessWidget {
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(
-                bugunku == 0 ? 'Bekleyen yoklama yok' : '$bugunku yoklama gönderilmeyi bekliyor',
+                bekleyen == 0 ? 'Bekleyen yoklama yok' : '$bekleyen yoklama gönderilmeyi bekliyor',
                 style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: c.text),
               ),
               const SizedBox(height: 2),
-              Text(saat, style: TextStyle(fontSize: 12, color: c.muted)),
+              Text(alt, style: TextStyle(fontSize: 12, color: c.muted)),
             ]),
           ),
-          if (bugunku > 0)
-            TextButton(
-              onPressed: gonderiliyor ? null : onGonder,
-              child: Text(gonderiliyor ? 'Gönderiliyor…' : 'Şimdi gönder',
-                  style: TextStyle(color: c.accent, fontWeight: FontWeight.w600)),
+          const SizedBox(width: 8),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: c.page == NarColors.bordo ? c.card : NarColors.bordo,
+              foregroundColor: NarColors.acikPembe,
+              minimumSize: const Size(0, 40),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
             ),
+            onPressed: gonderiliyor ? null : onSync,
+            icon: gonderiliyor
+                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: NarColors.acikPembe))
+                : const Icon(Icons.sync, size: 18),
+            label: Text(gonderiliyor ? 'Eşitleniyor…' : 'Senkronize et'),
+          ),
         ]),
       ),
-      if (gunuGecmis > 0) ...[
-        const SizedBox(height: 8),
-        Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(color: c.errBg, borderRadius: BorderRadius.circular(12)),
-          child: Row(children: [
-            Expanded(
-              child: Text(
-                '$gunuGecmis yoklama günü geçtiği için gönderilemedi (sunucu tarihi bugüne yazardı).',
-                style: TextStyle(fontSize: 13, color: c.err),
-              ),
-            ),
-            TextButton(onPressed: onEskileriSil, child: Text('Sil', style: TextStyle(color: c.err, fontWeight: FontWeight.w600))),
-          ]),
+      if (eskiBekleyen > 0)
+        _Uyari(
+          metin: '$eskiBekleyen yoklama önceki günlerden. Sunucuya toplu sync eklenince kendi tarihleriyle gönderilecek.',
+          renk: c.muted,
+          zemin: c.chip,
+          eylem: 'Sil',
+          onEylem: onEskileriSil,
         ),
-      ],
+      if (reddedilen > 0)
+        _Uyari(
+          metin: '$reddedilen yoklamayı sunucu kabul etmedi (ör. öğrenci ya da ders silinmiş).',
+          renk: c.err,
+          zemin: c.errBg,
+          eylem: 'Sil',
+          onEylem: onReddedilenleriSil,
+        ),
     ]);
   }
+}
+
+class _Uyari extends StatelessWidget {
+  const _Uyari({required this.metin, required this.renk, required this.zemin, required this.eylem, required this.onEylem});
+  final String metin, eylem;
+  final Color renk, zemin;
+  final VoidCallback onEylem;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(color: zemin, borderRadius: BorderRadius.circular(12)),
+          child: Row(children: [
+            Expanded(child: Text(metin, style: TextStyle(fontSize: 13, color: renk))),
+            TextButton(onPressed: onEylem, child: Text(eylem, style: TextStyle(color: renk, fontWeight: FontWeight.w600))),
+          ]),
+        ),
+      );
 }

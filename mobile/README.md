@@ -37,7 +37,10 @@ lib/
   main.dart                 Tema (Hibrit varsayılan) + 3 sekmeli kabuk
   theme/app_theme.dart      NarColors: hibrit & koyu paletleri, yazı tipleri
   settings.dart             Backend adresi, eşik, tema (shared_preferences)
-  api/api_client.dart       14 endpoint'in hepsi (/api/...)
+  api/api_client.dart       14 endpoint'in hepsi (/api/...) + sync taslağı
+  db/yerel_db.dart          Telefondaki SQLite: dersler, öğrenciler, yoklamalar, meta
+  sync/sync_uzak.dart       Sync'in sunucu tarafı (şimdiki endpoint'ler / toplu sync)
+  kuyruk.dart               Tek tuş sync + çevrimdışı yoklama kuyruğu
   models/models.dart        Ders, Ogrenci, YoklamaKaydi, YuzVektoru
   face/face_service.dart    ML Kit yüz tespiti → kırpma → MobileFaceNet → kosinüs eşleştirme
   widgets/nar_widgets.dart  Bordo başlık bloğu, alt menü, rozet, avatar…
@@ -83,10 +86,31 @@ gönderir.
   gelmeyenleri %0 olarak gösterir.
 - **Canlılık kontrolü (Ayarlar'dan açılır):** Tanınan öğrenciden gözlerini kısaca kapatıp
   açması istenir; ekrandaki bir fotoğraf bu adımı geçemez.
-- **Çevrimdışı kiosk:** Sunucuya ulaşılamazsa öğrenci vektörleri telefondaki önbellekten
-  okunur, yoklamalar telefonda kuyruğa alınır ve bağlantı gelince (20 sn'de bir denenir)
-  gönderilir. Backend tarihi isteğin geldiği güne yazdığı için kuyruk yalnızca **aynı gün**
-  gönderilir; günü geçenler Ayarlar'da gösterilir.
+- **Telefonda veritabanı + tek tuş sync:** Dersler, öğrenciler (yüz vektörleriyle) ve
+  yoklamalar telefondaki SQLite veritabanında (`pomegranate.db`, `sqflite`) durur. Sunucuya
+  ulaşılamazsa Dersler ve Kiosk telefondaki veriyle çalışır, yoklamalar telefona yazılır.
+  Ayarlar → **Senkronize et** önce sunucudan ders/öğrenci çeker (pull), sonra bekleyen
+  yoklamaları gönderir (push). Uygulama açıkken bekleyenler 20 sn'de bir de denenir.
+  Her yoklamanın telefonda üretilmiş bir UUID'si var; sunucu aynı kaydı iki kez alırsa çift
+  kayıt açmamalı.
+
+## Sync: backend'e toplu endpoint gelince
+
+Sync'in sunucu tarafı `lib/sync/sync_uzak.dart` içindeki `SyncUzak` arayüzünün arkasında:
+
+- **Şimdi (`MevcutEndpointSyncUzak`):** `GET /courses` + `GET /students` ile çeker,
+  `POST /attendance/scan` ile tek tek gönderir. Backend yoklamayı isteğin geldiği güne
+  yazdığı için **sadece bugünün** kayıtları gönderilir; önceki günlerinkiler telefonda bekler.
+- **Endpoint'ler gelince (`TopluSyncUzak`):** `GET /api/sync/pull` ve `POST /api/sync/push`.
+
+Değişecek iki yer:
+
+1. `lib/api/api_client.dart` → `syncCek()` ve `syncGonder()`: URL ve JSON alan adlarını
+   gerçek endpoint'e göre düzelt (şu anki biçim bir varsayım, yorumlarda yazıyor).
+2. `lib/sync/sync_uzak.dart` → `const bool yeniSyncEndpointleriVar = true;`
+
+Ekranlara, kuyruğa ve veritabanına dokunmak gerekmez. Bekleyen eski günlerin kayıtları da
+o zaman kendi tarihleriyle gider.
 
 ## Bilinen sınırlar
 
@@ -94,8 +118,8 @@ gönderir.
   sağlam ama yavaş bir yöntem. Gerekirse sonra kamera akışına (image stream) geçilebilir.
 - Ders/öğrenci silme, önce yoklamaları tek tek sildiği için çok kayıtlı derslerde birkaç
   saniye sürebilir.
-- Kuyruktaki yoklamaların tarihi sunucuya ulaştığı gün olarak yazılır (backend saat/tarih
-  almıyor); bu yüzden kuyruk sadece aynı gün gönderilir.
+- Toplu sync endpoint'i gelene kadar önceki günlerden kalan yoklamalar gönderilemez
+  (backend tarih almıyor); telefonda bekler, kaybolmaz.
 - KVKK rıza kutusu yalnızca uygulamada var. Backend rızayı saklamıyor.
 - Yazı tipleri (`google_fonts`) ilk açılışta internetten indirilir. İnternetsiz ortamda
   sistem fontu kullanılır.

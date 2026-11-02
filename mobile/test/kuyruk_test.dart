@@ -1,44 +1,134 @@
-import 'dart:convert';
-
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pomegranate_mobile/api/api_client.dart';
 import 'package:pomegranate_mobile/face/face_service.dart';
 import 'package:pomegranate_mobile/kuyruk.dart';
 import 'package:pomegranate_mobile/models/models.dart';
+import 'package:pomegranate_mobile/sync/sync_uzak.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+/// Sunucu yerine geçen sahte sync: çağrıları kaydeder, istenen sonucu döner.
+class SahteUzak implements SyncUzak {
+  SahteUzak({this.dersler = const [], this.ogrenciler = const [], this.baglantiYok = false, this.reddet = const {}});
+  final List<Ders> dersler;
+  final List<Ogrenci> ogrenciler;
+  final bool baglantiYok;
+  final Set<String> reddet; // bu öğrenci numaraları reddedilir
+  final gonderilenler = <YerelYoklama>[];
+
+  @override
+  Future<SyncCekimi> cek() async {
+    if (baglantiYok) throw ApiException('Sunucuya bağlanılamadı', baglanti: true);
+    return SyncCekimi(dersler, ogrenciler);
+  }
+
+  @override
+  Future<GonderimSonucu> gonder(List<YerelYoklama> kayitlar) async {
+    final s = GonderimSonucu();
+    for (final y in kayitlar) {
+      gonderilenler.add(y);
+      if (reddet.contains(y.ogrenciNo)) {
+        s.red[y.id] = 'Öğrenci bulunamadı';
+      } else {
+        s.kabul.add(y.id);
+      }
+    }
+    return s;
+  }
+}
 
 void main() {
+  sqfliteFfiInit();
   final ders = Ders(dersId: 1, dersKodu: 'BSM301', dersAdi: 'İşletim Sistemleri');
   final ali = Ogrenci(ogrenciId: 7, ogrenciNo: '2201', adSoyad: 'Ali Kaya');
+  final api = ApiClient('http://127.0.0.1:1');
+  final k = YoklamaKuyrugu.instance;
 
-  test('kuyruk: aynı gün aynı öğrenci bir kez eklenir, kalıcıdır', () async {
-    SharedPreferences.setMockInitialValues({});
-    final k = YoklamaKuyrugu.instance;
-    await k.yukle();
+  Future<void> temizAc([Map<String, Object> prefs = const {}]) async {
+    SharedPreferences.setMockInitialValues(prefs);
+    await k.yukle(factory: databaseFactoryFfi, yol: inMemoryDatabasePath);
+  }
+
+  test('kuyruk: aynı gün aynı öğrenci bir kez eklenir, veritabanında durur', () async {
+    await temizAc();
     expect(await k.ekle(ders, ali), isTrue);
     expect(await k.ekle(ders, ali), isFalse);
     expect(k.bekleyenSayisi(1), 1);
-    await k.yukle(); // diskten tekrar oku
-    expect(k.bugunku.single.ogrenciNo, '2201');
+    expect(k.kuyrukta(1, '2201'), isTrue);
+    final satirlar = await k.db.bekleyenler();
+    expect(satirlar.single.ogrenciNo, '2201');
+    expect(satirlar.single.id, matches(RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')));
   });
 
-  test('kuyruk: günü geçmiş kayıt gönderilmez, ayrı listelenir', () async {
-    final dun = BekleyenYoklama(
-      dersId: 1, dersKodu: 'BSM301', ogrenciNo: '9', adSoyad: 'X',
-      zaman: DateTime.now().subtract(const Duration(days: 1)),
-    );
-    SharedPreferences.setMockInitialValues({'kuyruk_v1': [jsonEncode(dun.toJson())]});
-    final k = YoklamaKuyrugu.instance;
-    await k.yukle();
-    expect(k.bugunku, isEmpty);
+  test('sync: önce çeker (ders/öğrenci telefona yazılır), sonra bekleyenleri gönderir', () async {
+    await temizAc();
+    await k.ekle(ders, ali);
+    final uzak = SahteUzak(dersler: [ders], ogrenciler: [ali]);
+    final r = await k.senkronize(api, uzak: uzak);
+    expect(r.hata, isNull);
+    expect(r.dersSayisi, 1);
+    expect(r.gonderilen, 1);
+    expect(k.hepsi, isEmpty);
+    expect(k.sonSync, isNotNull);
+    expect((await k.db.dersler()).single.dersKodu, 'BSM301');
+    expect((await k.db.ogrenciler()).single.adSoyad, 'Ali Kaya');
+    // İkinci sync'te gönderilecek bir şey kalmamış olmalı.
+    final r2 = await k.senkronize(api, uzak: uzak);
+    expect(r2.gonderilen, 0);
+    expect(uzak.gonderilenler.length, 1);
+  });
+
+  test('sync: bağlantı yoksa hiçbir şey kaybolmaz', () async {
+    await temizAc();
+    await k.ekle(ders, ali);
+    final r = await k.senkronize(api, uzak: SahteUzak(baglantiYok: true));
+    expect(r.hata, isNotNull);
+    expect(r.basarili, isFalse);
+    expect(k.hepsi.length, 1);
+    expect(k.sonSync, isNull);
+  });
+
+  test('sync: sunucunun reddettiği kayıt ayrılır, tekrar denenmez', () async {
+    await temizAc();
+    final veli = Ogrenci(ogrenciId: 8, ogrenciNo: '2202', adSoyad: 'Veli Can');
+    await k.ekle(ders, ali);
+    await k.ekle(ders, veli);
+    final uzak = SahteUzak(reddet: {'2202'});
+    final r = await k.senkronize(api, uzak: uzak);
+    expect(r.gonderilen, 1);
+    expect(r.reddedilen, 1);
+    expect(k.hepsi, isEmpty);
+    expect(k.reddedilen.single.ogrenciNo, '2202');
+    expect(k.reddedilen.single.hata, 'Öğrenci bulunamadı');
+    await k.senkronize(api, uzak: uzak);
+    expect(uzak.gonderilenler.length, 2);
+    await k.reddedilenleriSil();
+    expect(k.reddedilen, isEmpty);
+  });
+
+  test('geçici sync (mevcut endpoint\'ler): önceki günün kaydı gönderilmez, telefonda bekler', () async {
+    await temizAc();
+    await k.ekle(ders, ali, zaman: DateTime.now().subtract(const Duration(days: 1)));
     expect(k.gunuGecmis.length, 1);
-    // Bağlantı yokken gönder: hiçbir şey silinmez
-    final (g, kalan) = await k.gonder(ApiClient('http://127.0.0.1:1'));
-    expect(g, 0);
-    expect(kalan, 0);
-    expect(k.gunuGecmis.length, 1);
+    final s = await MevcutEndpointSyncUzak(api).gonder(k.hepsi);
+    expect(s.ertelendi.length, 1);
+    expect(s.kabul, isEmpty);
+    expect(s.baglantiKoptu, isFalse);
     await k.gunuGecmisleriSil();
     expect(k.hepsi, isEmpty);
+  });
+
+  test('eski sürümün SharedPreferences kuyruğu SQLite\'a taşınır', () async {
+    await temizAc({
+      'kuyruk_v1': [
+        '{"dersId":1,"dersKodu":"BSM301","ogrenciNo":"2201","adSoyad":"Ali Kaya","zaman":"${DateTime.now().toIso8601String()}"}',
+      ],
+      'ogrenci_onbellek_v1': '[{"ogrenciId":7,"ogrenciNo":"2201","ogrenciAdSoyad":"Ali Kaya","ogrenciYuzVeri":null}]',
+    });
+    expect(k.hepsi.single.adSoyad, 'Ali Kaya');
+    expect((await k.onbellektekiOgrenciler())!.single.ogrenciNo, '2201');
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getStringList('kuyruk_v1'), isNull);
   });
 
   test('aynı yüz kontrolü: kendisi hariç en yakın öğrenci', () {
@@ -49,7 +139,7 @@ void main() {
     expect(FaceService.enYakin(v, [a, b], haricNo: 'A')!.$1.ogrenciNo, 'B');
   });
 
-  test('öğrenci önbellek gidiş-dönüş', () {
+  test('öğrenci JSON gidiş-dönüş', () {
     final o = Ogrenci.fromJson(ali.toJson());
     expect(o.adSoyad, 'Ali Kaya');
     expect(o.ogrenciId, 7);
