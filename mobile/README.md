@@ -55,16 +55,22 @@ Sunucu sadece sync'te ve sunucunun numara vermesi gereken işlemlerde kullanıl�
 | Ekran | Okuma (telefondan) | Sunucu gerektiren işlem |
 |---|---|---|
 | Dersler | dersler, bugünkü katılım | ders ekleme (`POST /courses`) |
-| Ders detayı | bugün / tarih / tüm geçmiş | sunucudaki kaydı silme, ders silme |
-| Kiosk | öğrenciler + yüz vektörleri, bugünkü sayı | yok: yoklama telefona yazılır, arka planda gönderilir |
+| Ders detayı | bugün / tarih / tüm geçmiş, gelmeyenler | sunucudaki kaydı silme, ders silme |
+| Kayıtlı öğrenciler (ders detayı → 👥) | derse kayıtlı öğrenciler | ekleme / çıkarma (`/courses/{id}/students`) |
+| Kiosk | derse kayıtlı öğrenciler + yüz vektörleri, bugünkü sayı | yok: yoklama telefona yazılır, arka planda gönderilir |
 | Öğrenciler | öğrenci listesi | yok |
 | Öğrenci kaydı | aynı yüz kontrolü | kayıt / yeniden tanıtma |
 | Öğrenci detayı | öğrenci, yoklama geçmişi | ad düzenleme, silme |
 | Devam raporu | dersin geçmişi + öğrenciler | yok |
 
 Sync (`Ayarlar → Senkronize et`, açılışta arka planda bir kez, listeyi aşağı çekince):
-`GET /courses` + `GET /students` → bekleyen yoklamalar `POST /attendance/scan` →
-her ders için `GET /attendance/course/{id}/all`.
+`GET /courses` + `GET /students` → bekleyen yoklamalar ders başına tek `POST /attendance/bulk_scan`
+(ardından `GET /attendance/{id}` ile doğrulama) → her ders için `GET /attendance/course/{id}/all`
+ve `GET /courses/{id}/students`. Sunucuda `bulk_scan` yoksa tek tek `POST /attendance/scan`'e dönülür.
+
+**Derse kayıt:** Derse öğrenci atanınca kiosk yalnızca o öğrencilerle eşleştirir (kayıtsız biri
+tanınmaz, yanlış eşleşme azalır) ve ders detayında "Gelmeyenler" listesi çıkar. Derse kimse
+atanmamışsa kiosk tüm öğrencilerle eşleştirmeye devam eder.
 
 ## Yüz verisi formatı
 
@@ -107,8 +113,10 @@ gönderir.
 Sync'in sunucu tarafı `lib/sync/sync_uzak.dart` içindeki `SyncUzak` arayüzünün arkasında:
 
 - **Şimdi (`MevcutEndpointSyncUzak`):** `GET /courses` + `GET /students` ile çeker,
-  `POST /attendance/scan` ile tek tek gönderir. Backend yoklamayı isteğin geldiği güne
-  yazdığı için **sadece bugünün** kayıtları gönderilir; önceki günlerinkiler telefonda bekler.
+  `POST /attendance/bulk_scan` ile ders başına toplu gönderir. `bulk_scan` hangi kaydı
+  atladığını söylemediği için gönderimden sonra bugünkü liste çekilip doğrulanır. Backend
+  yoklamayı isteğin geldiği güne yazdığı için **sadece bugünün** kayıtları gönderilir;
+  önceki günlerinkiler telefonda bekler.
 - **Endpoint'ler gelince (`TopluSyncUzak`):** `GET /api/sync/pull` ve `POST /api/sync/push`.
 
 Değişecek iki yer:

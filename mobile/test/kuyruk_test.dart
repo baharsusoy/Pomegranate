@@ -15,7 +15,12 @@ class SahteUzak implements SyncUzak {
     this.baglantiYok = false,
     this.reddet = const {},
     this.sunucuGecmisi = const {},
+    this.kayitlar,
   });
+  final Map<int, List<String>>? kayitlar; // null: sunucuda derse kayıt özelliği yok
+
+  @override
+  Future<List<String>?> dersOgrencileri(int dersId) async => kayitlar == null ? null : (kayitlar![dersId] ?? []);
   final List<Ders> dersler;
   final List<Ogrenci> ogrenciler;
   final bool baglantiYok;
@@ -45,6 +50,45 @@ class SahteUzak implements SyncUzak {
     }
     return s;
   }
+}
+
+/// MevcutEndpointSyncUzak'ın bulk_scan mantığını denemek için sahte API.
+class SahteApi extends ApiClient {
+  SahteApi({this.bulkVar = true, this.bulkHata, this.kaydedilmeyen = const {}}) : super('http://sahte-${_sayac++}');
+  static int _sayac = 0; // her sahte sunucu ayrı adres
+  final bool bulkVar;
+  final ApiException? bulkHata;
+  final Set<String> kaydedilmeyen; // sunucunun sessizce atladığı öğrenciler
+  final bulkCagrilari = <List<String>>[];
+  final tekTekCagrilari = <String>[];
+  final _sunucuda = <String>{};
+
+  @override
+  Future<int> topluYoklama(int dersId, List<String> ogrenciNolari) async {
+    if (!bulkVar) throw ApiException('Not Found', durumKodu: 404);
+    if (bulkHata != null) throw bulkHata!;
+    bulkCagrilari.add(ogrenciNolari);
+    final eklenen = ogrenciNolari.where((n) => !kaydedilmeyen.contains(n));
+    _sunucuda.addAll(eklenen);
+    return eklenen.length;
+  }
+
+  @override
+  Future<TaramaSonucu> yoklamaAl(int dersId, String ogrenciNo) async {
+    tekTekCagrilari.add(ogrenciNo);
+    if (kaydedilmeyen.contains(ogrenciNo)) throw ApiException('Öğrenci bulunamadı');
+    _sunucuda.add(ogrenciNo);
+    return TaramaSonucu(TaramaDurumu.success, 'ok');
+  }
+
+  @override
+  Future<List<YoklamaKaydi>> bugunkuYoklama(int dersId) async => [
+        for (final n in _sunucuda)
+          YoklamaKaydi(
+            yoklamaId: 1, ogrenciId: 1, ogrenciNo: n, adSoyad: n, dersId: dersId,
+            dersKodu: '', dersAdi: '', tarih: DateTime.now(),
+          ),
+      ];
 }
 
 void main() {
@@ -216,6 +260,60 @@ void main() {
     await k.senkronize(api, uzak: SahteUzak(ogrenciler: [ali]));
     expect(await k.dersler(), isEmpty);
     expect(await k.kayitlar(), isEmpty);
+  });
+
+  YerelYoklama yy(String no, {int dersId = 1, DateTime? zaman}) =>
+      YerelYoklama(dersId: dersId, dersKodu: 'X', ogrenciNo: no, adSoyad: no, zaman: zaman ?? DateTime.now());
+
+  test('bulk_scan: ders başına tek istek; sunucunun atladığı kayıt reddedildi sayılır', () async {
+    final api = SahteApi(kaydedilmeyen: {'9999'});
+    final s = await MevcutEndpointSyncUzak(api).gonder([
+      yy('2201'), yy('9999'), yy('3301', dersId: 2),
+      yy('2202', zaman: DateTime.now().subtract(const Duration(days: 2))),
+    ]);
+    expect(api.bulkCagrilari.length, 2); // ders 1 ve ders 2
+    expect(api.tekTekCagrilari, isEmpty);
+    expect(s.kabul.length, 2);
+    expect(s.red.length, 1);
+    expect(s.red.values.single, contains('kaydetmedi'));
+    expect(s.ertelendi.length, 1); // önceki gün
+  });
+
+  test('bulk_scan yoksa (eski backend, 404) tek tek gönderime döner', () async {
+    final api = SahteApi(bulkVar: false);
+    final s = await MevcutEndpointSyncUzak(api).gonder([yy('2201'), yy('2202')]);
+    expect(api.tekTekCagrilari, ['2201', '2202']);
+    expect(s.kabul.length, 2);
+  });
+
+  test('bulk_scan: ders sunucuda yoksa o dersin kayıtları reddedilir; bağlantı yoksa hiçbiri', () async {
+    var s = await MevcutEndpointSyncUzak(SahteApi(bulkHata: ApiException('Ders bulunamadı!', durumKodu: 400)))
+        .gonder([yy('2201'), yy('2202')]);
+    expect(s.red.length, 2);
+    expect(s.red.values.first, 'Ders bulunamadı!');
+
+    s = await MevcutEndpointSyncUzak(SahteApi(bulkHata: ApiException('yok', baglanti: true))).gonder([yy('2201')]);
+    expect(s.baglantiKoptu, isTrue);
+    expect(s.kabul, isEmpty);
+    expect(s.red, isEmpty);
+  });
+
+  test('kiosk adayları: derse atanan varsa sadece onlar, yoksa herkes', () async {
+    await temizAc();
+    final veli = Ogrenci(ogrenciId: 8, ogrenciNo: '2202', adSoyad: 'Veli Can');
+    await k.senkronize(api, uzak: SahteUzak(dersler: [ders], ogrenciler: [ali, veli], kayitlar: {}));
+    var (l, sadeceKayitli) = await k.kioskAdaylari(1);
+    expect(l.length, 2);
+    expect(sadeceKayitli, isFalse);
+
+    await k.senkronize(api, uzak: SahteUzak(dersler: [ders], ogrenciler: [ali, veli], kayitlar: {1: ['2202']}));
+    (l, sadeceKayitli) = await k.kioskAdaylari(1);
+    expect(l.single.ogrenciNo, '2202');
+    expect(sadeceKayitli, isTrue);
+
+    // Eski backend (kayıt özelliği yok): telefondaki atamalara dokunulmaz.
+    await k.senkronize(api, uzak: SahteUzak(dersler: [ders], ogrenciler: [ali, veli]));
+    expect((await k.dersOgrencileri(1)).single.ogrenciNo, '2202');
   });
 
   test('aynı yüz kontrolü: kendisi hariç en yakın öğrenci', () {

@@ -69,7 +69,9 @@ class _KioskScreenState extends State<KioskScreen> {
   Future<void> _baslat() async {
     final api = apiOf(context);
     // Öğrenci vektörleri ve bugünkü sayı: telefondaki veritabanından, sunucu beklenmez.
-    _ogrenciler = await _kuyruk.ogrenciler();
+    // Derse öğrenci atanmışsa yalnızca onlarla eşleştirilir; kayıtsız biri tanınmaz.
+    final (adaylar, _) = await _kuyruk.kioskAdaylari(widget.ders.dersId);
+    _ogrenciler = adaylar;
     if (_ogrenciler.isEmpty) {
       _ayarla(_Durum.hata, 'Telefonda öğrenci yok', 'Sunucu açıkken Ayarlar → Senkronize et');
       return;

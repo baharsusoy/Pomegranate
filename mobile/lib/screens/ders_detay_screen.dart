@@ -4,6 +4,7 @@ import '../kuyruk.dart';
 import '../models/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/nar_widgets.dart';
+import 'ders_ogrencileri_screen.dart';
 import 'kiosk_screen.dart';
 import 'rapor_screen.dart';
 
@@ -26,6 +27,9 @@ class _DersDetayScreenState extends State<DersDetayScreen> {
   DateTime _tarih = DateTime.now();
   List<YoklamaKaydi>? _liste;
 
+  /// Derse kayıtlı öğrenciler (boşsa derse kimse atanmamış: gelmeyenler hesaplanmaz).
+  List<Ogrenci> _kayitli = [];
+
   @override
   void initState() {
     super.initState();
@@ -47,7 +51,13 @@ class _DersDetayScreenState extends State<DersDetayScreen> {
       _Gorunum.tarih => await _kuyruk.kayitlar(dersId: id, gun: _tarih),
       _Gorunum.tumu => await _kuyruk.kayitlar(dersId: id),
     };
-    if (mounted) setState(() => _liste = l);
+    final kayitli = await _kuyruk.dersOgrencileri(id);
+    if (mounted) {
+      setState(() {
+        _liste = l;
+        _kayitli = kayitli;
+      });
+    }
   }
 
   Future<void> _gorunumSec(_Gorunum g) async {
@@ -97,6 +107,41 @@ class _DersDetayScreenState extends State<DersDetayScreen> {
     }
   }
 
+  /// Bugün / seçili tarih görünümünde, derse kayıtlı olup yoklaması olmayanlar.
+  /// Tüm geçmiş görünümünde ya da derse kimse atanmamışsa null.
+  List<Ogrenci>? get _gelmeyenler {
+    if (_gorunum == _Gorunum.tumu || _kayitli.isEmpty || _liste == null) return null;
+    final gelen = {for (final k in _liste!) k.ogrenciNo};
+    return _kayitli.where((o) => !gelen.contains(o.ogrenciNo)).toList();
+  }
+
+  Widget _gelmeyenSatiri(BuildContext context, int i) {
+    final c = context.nar;
+    final g = _gelmeyenler!;
+    if (i == 0) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(0, 18, 0, 6),
+        child: Text('Gelmeyenler · ${g.length}', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: c.text)),
+      );
+    }
+    final o = g[i - 1];
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Row(children: [
+        Avatar(o.bas),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(o.adSoyad, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: c.muted)),
+            const SizedBox(height: 2),
+            Text(o.ogrenciNo, style: NarText.mono(12, color: c.muted)),
+          ]),
+        ),
+        Rozet('Yok', renk: c.err, zemin: c.errBg),
+      ]),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.nar;
@@ -114,6 +159,12 @@ class _DersDetayScreenState extends State<DersDetayScreen> {
           children: [
             GeriSatiri(
               sag: Row(mainAxisSize: MainAxisSize.min, children: [
+                IconButton(
+                  tooltip: 'Kayıtlı öğrenciler',
+                  onPressed: () => Navigator.push(
+                      context, MaterialPageRoute(builder: (_) => DersOgrencileriScreen(ders: widget.ders))),
+                  icon: Icon(Icons.group_outlined, color: c.headerMuted),
+                ),
                 IconButton(
                   tooltip: 'Devam raporu',
                   onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => RaporScreen(ders: widget.ders))),
@@ -182,18 +233,20 @@ class _DersDetayScreenState extends State<DersDetayScreen> {
           child: Row(crossAxisAlignment: CrossAxisAlignment.baseline, textBaseline: TextBaseline.alphabetic, children: [
             Expanded(child: Text(baslik, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: c.text))),
             Text(_liste?.length.toString() ?? '', style: NarText.display(22, color: c.accent)),
+            if (_gelmeyenler != null) Text(' / ${_kayitli.length}', style: TextStyle(fontSize: 14, color: c.muted)),
           ]),
         ),
         Expanded(
           child: _liste == null
                   ? Center(child: CircularProgressIndicator(color: c.accent))
-                  : _liste!.isEmpty
+                  : _liste!.isEmpty && (_gelmeyenler?.isEmpty ?? true)
                       ? const BosDurum(metin: 'Bu görünümde yoklama kaydı yok.')
                       : ListView.separated(
                           padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-                          itemCount: _liste!.length,
+                          itemCount: _liste!.length + (_gelmeyenler?.isEmpty ?? true ? 0 : _gelmeyenler!.length + 1),
                           separatorBuilder: (_, __) => Divider(height: 1, color: c.line),
                           itemBuilder: (_, i) {
+                            if (i >= _liste!.length) return _gelmeyenSatiri(context, i - _liste!.length);
                             final k = _liste![i];
                             return Padding(
                               padding: const EdgeInsets.symmetric(vertical: 8),

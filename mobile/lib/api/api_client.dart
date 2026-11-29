@@ -7,16 +7,22 @@ import '../db/yerel_db.dart';
 import '../models/models.dart';
 
 class ApiException implements Exception {
-  ApiException(this.message, {this.baglanti = false});
+  ApiException(this.message, {this.baglanti = false, this.durumKodu});
   final String message;
 
   /// true: sunucuya hiç ulaşılamadı (ağ/zaman aşımı). false: sunucu bir hata döndürdü.
   final bool baglanti;
+
+  /// Sunucunun döndürdüğü HTTP kodu (varsa).
+  final int? durumKodu;
+
+  /// Bu sunucu sürümünde böyle bir endpoint yok (eski backend): 404 ya da 405.
+  bool get endpointYok => durumKodu == 404 || durumKodu == 405;
   @override
   String toString() => message;
 }
 
-/// Spring Boot `YoklamaController` (/api) için istemci. 14 endpoint'in hepsi burada.
+/// Spring Boot `YoklamaController` (/api) için istemci.
 class ApiClient {
   ApiClient(this.baseUrl);
 
@@ -40,7 +46,7 @@ class ApiClient {
     final body = r.bodyBytes.isEmpty ? null : jsonDecode(utf8.decode(r.bodyBytes));
     if (r.statusCode >= 400) {
       final msg = body is Map && body['message'] != null ? body['message'].toString() : 'Hata ${r.statusCode}';
-      throw ApiException(msg);
+      throw ApiException(msg, durumKodu: r.statusCode);
     }
     if (body is Map && body['status'] == 'error') {
       throw ApiException((body['message'] ?? 'Bilinmeyen hata').toString());
@@ -138,6 +144,32 @@ class ApiClient {
       _liste(_u('/attendance/student/${Uri.encodeComponent(no)}'));
 
   Future<void> yoklamaSil(int yoklamaId) => _send(() => http.delete(_u('/attendance/$yoklamaId')));
+
+  // ---------- Derse kayıtlı öğrenciler ----------
+
+  /// GET /courses/{dersId}/students → derse kayıtlı öğrencilerin numaraları.
+  Future<List<String>> dersOgrencileri(int dersId) async {
+    final b = await _send(() => http.get(_u('/courses/$dersId/students')));
+    return (b as List).map((e) => ((e as Map)['ogrenciNo'] ?? '').toString()).where((s) => s.isNotEmpty).toList();
+  }
+
+  /// POST /courses/{dersId}/students
+  Future<void> derseOgrenciEkle(int dersId, String ogrenciNo) => _send(() => http.post(_u('/courses/$dersId/students'),
+      headers: _json, body: jsonEncode({'ogrenciNo': ogrenciNo})));
+
+  /// DELETE /courses/{dersId}/students/{ogrenciNo}
+  Future<void> derstenOgrenciCikar(int dersId, String ogrenciNo) =>
+      _send(() => http.delete(_u('/courses/$dersId/students/${Uri.encodeComponent(ogrenciNo)}')));
+
+  // ---------- Toplu yoklama ----------
+
+  /// POST /attendance/bulk_scan → bir dersin birden fazla yoklaması tek istekte.
+  /// Sunucu tarihi bugüne yazar ve sadece eklenen sayısını döner (hangisinin atlandığını söylemez).
+  Future<int> topluYoklama(int dersId, List<String> ogrenciNolari) async {
+    final b = await _send(() => http.post(_u('/attendance/bulk_scan'),
+        headers: _json, body: jsonEncode({'dersId': dersId, 'ogrenciNoListesi': ogrenciNolari}))) as Map;
+    return ((b['eklenenSayisi'] ?? b['addedCount'] ?? 0) as num).toInt();
+  }
 
   // ---------- Toplu sync (TASLAK) ----------
   // Backend'de henüz yok. Endpoint'ler gelince URL'leri ve alan adlarını onlara göre düzelt,

@@ -190,7 +190,7 @@ class YoklamaKuyrugu extends ChangeNotifier {
   /// TEK TUŞ SYNC:
   /// 1. sunucudan ders/öğrenci çeker (pull),
   /// 2. bekleyen yoklamaları gönderir (push),
-  /// 3. her dersin yoklama geçmişini çeker (listeler ve rapor telefondan okunsun diye).
+  /// 3. her dersin yoklama geçmişini ve kayıtlı öğrencilerini çeker (ekranlar telefondan okusun diye).
   /// Aynı anda ikinci kez çağrılırsa çalışan sync'in sonucunu bekler.
   Future<SyncRaporu> senkronize(ApiClient api, {SyncUzak? uzak}) {
     return _calisanSync ??= _senkronize(uzak ?? SyncUzak(api)).whenComplete(() => _calisanSync = null);
@@ -231,6 +231,8 @@ class YoklamaKuyrugu extends ChangeNotifier {
       try {
         for (final d in dersler) {
           await db.gecmisYaz(d.dersId, await u.gecmis(d.dersId));
+          final kayitli = await u.dersOgrencileri(d.dersId); // eski backend'de null: dokunma
+          if (kayitli != null) await db.dersOgrencileriYaz(d.dersId, kayitli);
         }
         await db.sahipsizGecmisiSil();
       } on ApiException catch (e) {
@@ -289,6 +291,31 @@ class YoklamaKuyrugu extends ChangeNotifier {
   /// Sunucudaki geçmiş + telefonda alınıp henüz görünmeyen yoklamalar.
   Future<List<YoklamaKaydi>> kayitlar({int? dersId, String? ogrenciNo, DateTime? gun}) =>
       db.kayitlar(dersId: dersId, ogrenciNo: ogrenciNo, gun: gun);
+
+  /// Derse kayıtlı öğrenciler (telefondan).
+  Future<List<Ogrenci>> dersOgrencileri(int dersId) => db.dersOgrencileri(dersId);
+
+  /// Kiosk'un yüz karşılaştıracağı öğrenciler: derse kayıtlı olanlar. Derse henüz kimse
+  /// atanmamışsa (geçiş dönemi) tüm öğrenciler. (liste, sadece kayıtlılar mı) döner.
+  Future<(List<Ogrenci>, bool)> kioskAdaylari(int dersId) async {
+    final kayitli = await db.dersOgrencileri(dersId);
+    if (kayitli.isNotEmpty) return (kayitli, true);
+    return (await db.ogrenciler(), false);
+  }
+
+  /// Derse öğrenci ekler (sunucu gerekir), sonra telefona da yazar.
+  Future<void> derseEkle(ApiClient api, int dersId, String ogrenciNo) async {
+    await api.derseOgrenciEkle(dersId, ogrenciNo);
+    await db.dersOgrenciEkle(dersId, ogrenciNo);
+    notifyListeners();
+  }
+
+  /// Öğrenciyi dersten çıkarır (sunucu gerekir), sonra telefondan da.
+  Future<void> derstenCikar(ApiClient api, int dersId, String ogrenciNo) async {
+    await api.derstenOgrenciCikar(dersId, ogrenciNo);
+    await db.dersOgrenciSil(dersId, ogrenciNo);
+    notifyListeners();
+  }
 
   /// Bu öğrencinin bu derste bugün yoklaması var mı (sunucuda ya da telefonda)?
   Future<bool> bugunVar(int dersId, String ogrenciNo) async =>

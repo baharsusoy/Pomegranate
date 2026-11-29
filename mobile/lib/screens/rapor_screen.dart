@@ -46,7 +46,9 @@ class _RaporScreenState extends State<RaporScreen> {
   Future<void> _yukle() async {
     final k = YoklamaKuyrugu.instance;
     final kayitlar = await k.kayitlar(dersId: widget.ders.dersId);
-    final o = await k.ogrenciler();
+    // "Tüm öğrenciler" = derse kayıtlılar; derse kimse atanmamışsa herkes.
+    final kayitli = await k.dersOgrencileri(widget.ders.dersId);
+    final o = kayitli.isNotEmpty ? kayitli : await k.ogrenciler();
     if (mounted) {
       setState(() {
         _kayitlar = kayitlar;

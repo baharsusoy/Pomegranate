@@ -14,7 +14,7 @@ class YerelDb {
   YerelDb._(this._db);
   final Database _db;
 
-  static const surum = 2;
+  static const surum = 3;
 
   /// [factory] ve [yol] testler için (sqflite_common_ffi + inMemoryDatabasePath).
   static Future<YerelDb> ac({DatabaseFactory? factory, String? yol}) async {
@@ -60,15 +60,25 @@ class YerelDb {
     b.execute('CREATE INDEX yoklama_senkron ON yoklamalar (senkron)');
     b.execute('CREATE TABLE meta (anahtar TEXT PRIMARY KEY, deger TEXT)');
     _gecmisTablosu(b);
+    _dersOgrenciTablosu(b);
     await b.commit(noResult: true);
   }
 
   static Future<void> _yukselt(Database db, int eski, int yeni) async {
-    if (eski < 2) {
-      final b = db.batch();
-      _gecmisTablosu(b);
-      await b.commit(noResult: true);
-    }
+    final b = db.batch();
+    if (eski < 2) _gecmisTablosu(b);
+    if (eski < 3) _dersOgrenciTablosu(b);
+    await b.commit(noResult: true);
+  }
+
+  /// v3: hangi öğrenci hangi derse kayıtlı (sync'te ders ders yenilenir).
+  static void _dersOgrenciTablosu(Batch b) {
+    b.execute('''
+      CREATE TABLE ders_ogrenci (
+        ders_id    INTEGER NOT NULL,
+        ogrenci_no TEXT NOT NULL,
+        PRIMARY KEY (ders_id, ogrenci_no)
+      )''');
   }
 
   /// v2: sunucudaki yoklamaların kopyası (sync'te ders ders yenilenir).
@@ -117,6 +127,7 @@ class YerelDb {
         await t.delete('dersler', where: 'ders_id = ?', whereArgs: [dersId]);
         await t.delete('gecmis', where: 'ders_id = ?', whereArgs: [dersId]);
         await t.delete('yoklamalar', where: 'ders_id = ?', whereArgs: [dersId]);
+        await t.delete('ders_ogrenci', where: 'ders_id = ?', whereArgs: [dersId]);
       });
 
   Future<void> ogrencileriYaz(List<Ogrenci> l) => _db.transaction((t) async {
@@ -168,7 +179,38 @@ class YerelDb {
         await t.delete('ogrenciler', where: 'ogrenci_no = ?', whereArgs: [no]);
         await t.delete('gecmis', where: 'ogrenci_no = ?', whereArgs: [no]);
         await t.delete('yoklamalar', where: 'ogrenci_no = ?', whereArgs: [no]);
+        await t.delete('ders_ogrenci', where: 'ogrenci_no = ?', whereArgs: [no]);
       });
+
+  // ---------- Derse kayıtlı öğrenciler ----------
+
+  /// Bir dersin kayıtlı öğrencilerini sunucudan gelen listeyle değiştirir.
+  Future<void> dersOgrencileriYaz(int dersId, List<String> nolar) => _db.transaction((t) async {
+        await t.delete('ders_ogrenci', where: 'ders_id = ?', whereArgs: [dersId]);
+        final b = t.batch();
+        for (final no in nolar) {
+          b.insert('ders_ogrenci', {'ders_id': dersId, 'ogrenci_no': no}, conflictAlgorithm: ConflictAlgorithm.ignore);
+        }
+        await b.commit(noResult: true);
+      });
+
+  /// Derse kayıtlı öğrenciler (telefonda bilinen öğrencilerle eşleşenler).
+  Future<List<Ogrenci>> dersOgrencileri(int dersId) async => (await _db.rawQuery('''
+        SELECT o.* FROM ogrenciler o JOIN ders_ogrenci x ON x.ogrenci_no = o.ogrenci_no
+         WHERE x.ders_id = ? ORDER BY o.ad_soyad''', [dersId]))
+      .map((r) => Ogrenci(
+            ogrenciId: r['ogrenci_id'] as int,
+            ogrenciNo: r['ogrenci_no'] as String,
+            adSoyad: r['ad_soyad'] as String,
+            yuzVeri: r['yuz_veri'] as String?,
+          ))
+      .toList();
+
+  Future<void> dersOgrenciEkle(int dersId, String no) =>
+      _db.insert('ders_ogrenci', {'ders_id': dersId, 'ogrenci_no': no}, conflictAlgorithm: ConflictAlgorithm.ignore);
+
+  Future<void> dersOgrenciSil(int dersId, String no) =>
+      _db.delete('ders_ogrenci', where: 'ders_id = ? AND ogrenci_no = ?', whereArgs: [dersId, no]);
 
   // ---------- Sunucudaki yoklama geçmişinin kopyası ----------
 
@@ -196,7 +238,10 @@ class YerelDb {
       });
 
   /// Sunucuda artık olmayan derslerin geçmişini temizler.
-  Future<void> sahipsizGecmisiSil() => _db.delete('gecmis', where: 'ders_id NOT IN (SELECT ders_id FROM dersler)');
+  Future<void> sahipsizGecmisiSil() async {
+    await _db.delete('gecmis', where: 'ders_id NOT IN (SELECT ders_id FROM dersler)');
+    await _db.delete('ders_ogrenci', where: 'ders_id NOT IN (SELECT ders_id FROM dersler)');
+  }
 
   Future<void> gecmisKaydiSil(int yoklamaId) => _db.delete('gecmis', where: 'yoklama_id = ?', whereArgs: [yoklamaId]);
 
