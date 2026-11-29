@@ -25,6 +25,8 @@ dependencies:
   path_provider: ^2.1.6
   sqflite: ^2.4.5
   path: ^1.9.1
+  excel: ^4.0.6 # oturum yoklamasını Excel'e aktarmak için
+  audioplayers: ^6.8.1 # yoklamada onay sesi
 
 dev_dependencies:
   flutter_test:
@@ -37,3 +39,4 @@ flutter:
   assets:
     - assets/models/
     - assets/images/
+    - assets/sounds/

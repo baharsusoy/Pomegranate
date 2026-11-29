@@ -10,7 +10,7 @@ import 'db/yerel_db.dart';
 import 'models/models.dart';
 import 'sync/sync_uzak.dart';
 
-export 'db/yerel_db.dart' show YerelYoklama;
+export 'db/yerel_db.dart' show YerelYoklama, OturumKaydi;
 
 /// Tek tuş sync'in sonucu.
 class SyncRaporu {
@@ -297,6 +297,40 @@ class YoklamaKuyrugu extends ChangeNotifier {
 
   /// Kiosk'un yüz karşılaştıracağı öğrenciler: derse kayıtlı olanlar. Derse henüz kimse
   /// atanmamışsa (geçiş dönemi) tüm öğrenciler. (liste, sadece kayıtlılar mı) döner.
+  // ---------- Oturumlar (başta / ortada / sonda) — yalnızca telefonda ----------
+
+  /// Öğrenciyi bugünün [oturum]'una yazar. Zaten varsa false.
+  Future<bool> oturumEkle(Ders ders, Ogrenci o, int oturum, {DateTime? zaman}) {
+    final z = zaman ?? DateTime.now();
+    return db.oturumEkle(OturumKaydi(
+      dersId: ders.dersId,
+      ogrenciNo: o.ogrenciNo,
+      adSoyad: o.adSoyad,
+      gun: isoTarih(z),
+      oturum: oturum,
+      zaman: z,
+    ));
+  }
+
+  Future<Map<int, int>> oturumSayilari(int dersId, DateTime gun) => db.oturumSayilari(dersId, isoTarih(gun));
+  Future<Set<String>> oturumdakiler(int dersId, DateTime gun, int oturum) =>
+      db.oturumdakiler(dersId, isoTarih(gun), oturum);
+  Future<List<OturumKaydi>> oturumKayitlari(int dersId) => db.oturumKayitlari(dersId);
+
+  /// Hocanın onayladığı yüzün canlı görüntü vektörü (yalnızca telefonda; tanımaya katılır).
+  Future<void> ogrenilenEkle(String ogrenciNo, List<double> vektor) => db.ogrenilenEkle(ogrenciNo, vektor);
+  Future<Map<String, List<List<double>>>> ogrenilenler() => db.ogrenilenler();
+
+  /// O gün bu derste bitirilen en son oturum (hiç yoksa 0).
+  Future<int> bitenOturum(int dersId, DateTime gun) async =>
+      int.tryParse(await db.metaOku('oturum_bitti:$dersId:${isoTarih(gun)}') ?? '') ?? 0;
+
+  /// [oturum]'u bitti olarak kaydeder (geri gitmez: daha büyük bir oturum bitmişse o kalır).
+  Future<void> oturumuBitir(int dersId, DateTime gun, int oturum) async {
+    final simdiki = await bitenOturum(dersId, gun);
+    if (oturum > simdiki) await db.metaYaz('oturum_bitti:$dersId:${isoTarih(gun)}', '$oturum');
+  }
+
   Future<(List<Ogrenci>, bool)> kioskAdaylari(int dersId) async {
     final kayitli = await db.dersOgrencileri(dersId);
     if (kayitli.isNotEmpty) return (kayitli, true);
@@ -354,15 +388,7 @@ class YoklamaKuyrugu extends ChangeNotifier {
     await _yenile();
   }
 
-  // ---------- Telefondaki ders/öğrenci kopyası ----------
-
-  Future<void> ogrencileriSakla(List<Ogrenci> l) async {
-    await db.ogrencileriYaz(l);
-    _sonCekim = DateTime.now();
-    await db.metaYaz(_mSonCekim, _sonCekim!.toIso8601String());
-    notifyListeners();
-  }
-
+  /// Telefondaki öğrenci kopyası (hiç çekilmediyse null). Eski sürümden taşıma testinde kullanılır.
   Future<List<Ogrenci>?> onbellektekiOgrenciler() async {
     if (_sonCekim == null) return null;
     return db.ogrenciler();

@@ -2,10 +2,11 @@ import 'package:flutter/material.dart';
 
 import '../kuyruk.dart';
 import '../models/models.dart';
+import '../rapor/oturum_paylas.dart';
 import '../theme/app_theme.dart';
 import '../widgets/nar_widgets.dart';
 import 'ders_ogrencileri_screen.dart';
-import 'kiosk_screen.dart';
+import 'gezici_screen.dart';
 import 'rapor_screen.dart';
 
 enum _Gorunum { bugun, tarih, tumu }
@@ -166,6 +167,11 @@ class _DersDetayScreenState extends State<DersDetayScreen> {
                   icon: Icon(Icons.group_outlined, color: c.headerMuted),
                 ),
                 IconButton(
+                  tooltip: "Oturumları Excel'e aktar",
+                  onPressed: () => oturumExceliniPaylas(context, widget.ders),
+                  icon: Icon(Icons.table_view_outlined, color: c.headerMuted),
+                ),
+                IconButton(
                   tooltip: 'Devam raporu',
                   onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => RaporScreen(ders: widget.ders))),
                   icon: Icon(Icons.insights_outlined, color: c.headerMuted),
@@ -193,7 +199,7 @@ class _DersDetayScreenState extends State<DersDetayScreen> {
                 child: InkWell(
                   borderRadius: BorderRadius.circular(20),
                   onTap: () async {
-                    await Navigator.push(context, MaterialPageRoute(builder: (_) => KioskScreen(ders: widget.ders)));
+                    await Navigator.push(context, MaterialPageRoute(builder: (_) => GeziciScreen(ders: widget.ders)));
                   },
                   child: Padding(
                     padding: const EdgeInsets.all(16),
@@ -209,7 +215,7 @@ class _DersDetayScreenState extends State<DersDetayScreen> {
                         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                           Text('Yoklamayı başlat', style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w600)),
                           SizedBox(height: 2),
-                          Text('Kamera açılır, öğrenciler sırayla okutur', style: TextStyle(color: Colors.white, fontSize: 13)),
+                          Text('Telefonu gezdir, kadrajdaki herkes taranır', style: TextStyle(color: Colors.white, fontSize: 13)),
                         ]),
                       ),
                       const Icon(Icons.chevron_right, color: Colors.white),

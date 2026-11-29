@@ -220,12 +220,12 @@ class _AyarlarScreenState extends State<AyarlarScreen> {
           const SizedBox(height: 4),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
-            value: s.canlilik,
-            onChanged: (v) => s.canlilik = v,
+            value: s.onaySesi,
+            onChanged: (v) => s.onaySesi = v,
             activeThumbColor: c.accent,
-            title: Text('Canlılık kontrolü', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: c.text)),
+            title: Text('Onay sesi', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: c.text)),
             subtitle: Text(
-              'Tanınan öğrenciden gözlerini kısaca kapatıp açması istenir. Fotoğrafla kandırmayı önler, yoklamayı biraz yavaşlatır.',
+              'Yoklamada bir öğrenci tanınıp VAR yazılınca kısa bir ses çalar. Yoklama ekranındaki hoparlör düğmesiyle de açılıp kapatılır.',
               style: TextStyle(fontSize: 12, color: c.muted),
             ),
           ),

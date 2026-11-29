@@ -10,7 +10,7 @@ class AppSettings extends ChangeNotifier {
   static const _kUrl = 'backendUrl';
   static const _kEsik = 'esik';
   static const _kTema = 'tema';
-  static const _kCanlilik = 'canlilik';
+  static const _kOnaySesi = 'onaySesi';
 
   final SharedPreferences _prefs;
 
@@ -34,10 +34,10 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Kiosk'ta "gözlerini kapatıp aç" canlılık kontrolü. Varsayılan kapalı (yoklamayı yavaşlatır).
-  bool get canlilik => _prefs.getBool(_kCanlilik) ?? false;
-  set canlilik(bool v) {
-    _prefs.setBool(_kCanlilik, v);
+  /// Yoklamada öğrenci tanınınca (kutu yeşile dönünce) onay sesi çalsın mı. Varsayılan açık.
+  bool get onaySesi => _prefs.getBool(_kOnaySesi) ?? true;
+  set onaySesi(bool v) {
+    _prefs.setBool(_kOnaySesi, v);
     notifyListeners();
   }
 

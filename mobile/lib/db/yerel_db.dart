@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:path/path.dart' as p;
@@ -14,7 +15,7 @@ class YerelDb {
   YerelDb._(this._db);
   final Database _db;
 
-  static const surum = 3;
+  static const surum = 5;
 
   /// [factory] ve [yol] testler için (sqflite_common_ffi + inMemoryDatabasePath).
   static Future<YerelDb> ac({DatabaseFactory? factory, String? yol}) async {
@@ -61,6 +62,8 @@ class YerelDb {
     b.execute('CREATE TABLE meta (anahtar TEXT PRIMARY KEY, deger TEXT)');
     _gecmisTablosu(b);
     _dersOgrenciTablosu(b);
+    _oturumTablosu(b);
+    _ogrenilenTablosu(b);
     await b.commit(noResult: true);
   }
 
@@ -68,7 +71,38 @@ class YerelDb {
     final b = db.batch();
     if (eski < 2) _gecmisTablosu(b);
     if (eski < 3) _dersOgrenciTablosu(b);
+    if (eski < 4) _oturumTablosu(b);
+    if (eski < 5) _ogrenilenTablosu(b);
     await b.commit(noResult: true);
+  }
+
+  /// v5: hocanın yoklamada onayladığı yüzlerin canlı görüntü vektörleri (fotoğraf değil).
+  /// YALNIZCA TELEFONDA; tanıma bunları kayıttaki vektörlere ekler, böylece canlı görüntüye uyum artar.
+  static void _ogrenilenTablosu(Batch b) {
+    b.execute('''
+      CREATE TABLE ogrenilen_vektorler (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        ogrenci_no TEXT NOT NULL,
+        vektor     TEXT NOT NULL,
+        zaman      TEXT NOT NULL
+      )''');
+    b.execute('CREATE INDEX ogrenilen_ogrenci ON ogrenilen_vektorler (ogrenci_no)');
+  }
+
+  /// v4: bir dersteki oturumlar (başta / ortada / sonda). YALNIZCA TELEFONDA tutulur, sunucuya
+  /// gönderilmez (backend değişmiyor); dışarıya Excel olarak aktarılır.
+  static void _oturumTablosu(Batch b) {
+    b.execute('''
+      CREATE TABLE oturumlar (
+        ders_id    INTEGER NOT NULL,
+        ogrenci_no TEXT NOT NULL,
+        ad_soyad   TEXT NOT NULL,
+        gun        TEXT NOT NULL,
+        oturum     INTEGER NOT NULL,
+        zaman      TEXT NOT NULL,
+        PRIMARY KEY (ders_id, ogrenci_no, gun, oturum)
+      )''');
+    b.execute('CREATE INDEX oturum_ders ON oturumlar (ders_id, gun)');
   }
 
   /// v3: hangi öğrenci hangi derse kayıtlı (sync'te ders ders yenilenir).
@@ -343,6 +377,63 @@ class YerelDb {
 
   // ---------- Meta (son sync zamanı vb.) ----------
 
+  // ---------- Öğrenilen vektörler (yalnızca telefonda) ----------
+
+  /// Öğrenciye canlı görüntü vektörü ekler; öğrenci başına en yeni [enFazla] tanesi kalır.
+  Future<void> ogrenilenEkle(String ogrenciNo, List<double> vektor, {int enFazla = 5}) => _db.transaction((t) async {
+        await t.insert('ogrenilen_vektorler', {
+          'ogrenci_no': ogrenciNo,
+          'vektor': jsonEncode(vektor),
+          'zaman': DateTime.now().toIso8601String(),
+        });
+        await t.rawDelete('''
+          DELETE FROM ogrenilen_vektorler WHERE ogrenci_no = ? AND id NOT IN (
+            SELECT id FROM ogrenilen_vektorler WHERE ogrenci_no = ? ORDER BY id DESC LIMIT ?)''', [ogrenciNo, ogrenciNo, enFazla]);
+      });
+
+  /// Öğrenci no → öğrenilen vektörler.
+  Future<Map<String, List<List<double>>>> ogrenilenler() async {
+    final m = <String, List<List<double>>>{};
+    for (final r in await _db.query('ogrenilen_vektorler', orderBy: 'id')) {
+      try {
+        final v = (jsonDecode(r['vektor'] as String) as List).map((x) => (x as num).toDouble()).toList();
+        (m[r['ogrenci_no'] as String] ??= []).add(v);
+      } catch (_) {}
+    }
+    return m;
+  }
+
+  // ---------- Oturumlar (yalnızca telefonda) ----------
+
+  /// Öğrenciyi o günün o oturumuna yazar. Zaten varsa false döner.
+  Future<bool> oturumEkle(OturumKaydi k) async =>
+      await _db.insert('oturumlar', k.satir(), conflictAlgorithm: ConflictAlgorithm.ignore) != 0;
+
+  /// O gün her oturumda kaç kişi var: {oturum: sayı}.
+  Future<Map<int, int>> oturumSayilari(int dersId, String gun) async {
+    final r = await _db.rawQuery(
+      'SELECT oturum, COUNT(*) AS n FROM oturumlar WHERE ders_id = ? AND gun = ? GROUP BY oturum',
+      [dersId, gun],
+    );
+    return {for (final x in r) x['oturum'] as int: x['n'] as int};
+  }
+
+  /// O günün o oturumunda VAR yazılmış öğrenci numaraları.
+  Future<Set<String>> oturumdakiler(int dersId, String gun, int oturum) async => (await _db.query(
+        'oturumlar',
+        columns: ['ogrenci_no'],
+        where: 'ders_id = ? AND gun = ? AND oturum = ?',
+        whereArgs: [dersId, gun, oturum],
+      ))
+          .map((r) => r['ogrenci_no'] as String)
+          .toSet();
+
+  /// Dersin bütün oturum kayıtları (Excel için).
+  Future<List<OturumKaydi>> oturumKayitlari(int dersId) async =>
+      (await _db.query('oturumlar', where: 'ders_id = ?', whereArgs: [dersId], orderBy: 'gun, oturum, ad_soyad'))
+          .map(OturumKaydi.satirdan)
+          .toList();
+
   Future<String?> metaOku(String k) async {
     final r = await _db.query('meta', where: 'anahtar = ?', whereArgs: [k]);
     return r.isEmpty ? null : r.first['deger'] as String?;
@@ -409,4 +500,44 @@ String uuidV4() {
   b[8] = (b[8] & 0x3f) | 0x80;
   final h = b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
   return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20)}';
+}
+
+/// Bir öğrencinin bir gün bir oturumda görülmesi (yalnızca telefonda).
+class OturumKaydi {
+  OturumKaydi({
+    required this.dersId,
+    required this.ogrenciNo,
+    required this.adSoyad,
+    required this.gun,
+    required this.oturum,
+    required this.zaman,
+  });
+
+  final int dersId;
+  final String ogrenciNo, adSoyad;
+
+  /// yyyy-MM-dd
+  final String gun;
+
+  /// 1, 2, 3
+  final int oturum;
+  final DateTime zaman;
+
+  Map<String, Object?> satir() => {
+        'ders_id': dersId,
+        'ogrenci_no': ogrenciNo,
+        'ad_soyad': adSoyad,
+        'gun': gun,
+        'oturum': oturum,
+        'zaman': zaman.toIso8601String(),
+      };
+
+  static OturumKaydi satirdan(Map<String, Object?> r) => OturumKaydi(
+        dersId: r['ders_id'] as int,
+        ogrenciNo: r['ogrenci_no'] as String,
+        adSoyad: r['ad_soyad'] as String,
+        gun: r['gun'] as String,
+        oturum: r['oturum'] as int,
+        zaman: DateTime.tryParse(r['zaman'] as String? ?? '') ?? DateTime.now(),
+      );
 }
