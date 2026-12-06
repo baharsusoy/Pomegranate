@@ -1,9 +1,13 @@
 package com.pomegranate.entity;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import jakarta.persistence.*;
 
 @Entity
-@Table(name = "dersler")
+@Table(name = "dersler", uniqueConstraints = {
+        @UniqueConstraint(name = "uk_dersler_ders_kodu", columnNames = {"ders_kodu"})
+})
+@JsonIgnoreProperties({"hibernateLazyInitializer", "handler"})
 public class Ders {
 
     @Id
@@ -11,7 +15,7 @@ public class Ders {
     @Column(name = "ders_id")
     private Integer dersId;
 
-    @Column(name = "ders_kodu", nullable = false, length = 50)
+    @Column(name = "ders_kodu", nullable = false, unique = true, length = 50)
     private String dersKodu;
 
     @Column(name = "ders_adi", nullable = false, length = 100)

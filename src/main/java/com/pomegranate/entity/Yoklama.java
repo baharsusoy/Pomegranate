@@ -1,37 +1,58 @@
 package com.pomegranate.entity;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import jakarta.persistence.*;
+import org.hibernate.annotations.OnDelete;
+import org.hibernate.annotations.OnDeleteAction;
+
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
 
 @Entity
-// İşte kameranın saniyede 10 kere yüz okusa bile veritabanının hata verip kaydetmemesini sağlayacak o sihirli üçlü kısıtlama!
 @Table(name = "yoklama", uniqueConstraints = {
-        @UniqueConstraint(name = "tekrar_kayit_onleme", columnNames = {"ders_id", "ogrenci_id", "tarih"})
+        @UniqueConstraint(name = "uk_oturum_ogrenci", columnNames = {"oturum_id", "ogrenci_id"})
 })
+@JsonIgnoreProperties({"hibernateLazyInitializer", "handler"})
 public class Yoklama {
+
+    private static final ZoneId ISTANBUL = ZoneId.of("Europe/Istanbul");
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     @Column(name = "yoklama_id")
     private Integer yoklamaId;
 
-    // Foreign Key: Dersler tablosuna bağlandık
-    @ManyToOne
-    @JoinColumn(name = "ders_id", nullable = false)
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "oturum_id", nullable = false, foreignKey = @ForeignKey(name = "fk_yoklama_oturum"))
+    @OnDelete(action = OnDeleteAction.CASCADE)
+    private YoklamaOturumu oturum;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "ders_id", nullable = false, foreignKey = @ForeignKey(name = "fk_yoklama_ders"))
+    @OnDelete(action = OnDeleteAction.CASCADE)
     private Ders ders;
 
-    // Foreign Key: Ogrenciler tablosuna bağlandık
-    @ManyToOne
-    @JoinColumn(name = "ogrenci_id", nullable = false)
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "ogrenci_id", nullable = false, foreignKey = @ForeignKey(name = "fk_yoklama_ogrenci"))
+    @OnDelete(action = OnDeleteAction.CASCADE)
     private Ogrenci ogrenci;
 
-    // Yoklamanın atıldığı tarih. Varsayılan olarak bugünün tarihini alır.
     @Column(name = "tarih", nullable = false)
-    private LocalDate tarih = LocalDate.now();
+    private LocalDate tarih = LocalDate.now(ISTANBUL);
+
+    @Column(name = "kayit_zamani", nullable = false, columnDefinition = "TIMESTAMPTZ")
+    private OffsetDateTime kayitZamani = OffsetDateTime.now(ISTANBUL);
+
+    @Column(name = "kaynak", nullable = false, length = 20)
+    private String kaynak = "CANLI";
 
     // --- Getter ve Setter Metotları ---
     public Integer getYoklamaId() { return yoklamaId; }
     public void setYoklamaId(Integer yoklamaId) { this.yoklamaId = yoklamaId; }
+
+    public YoklamaOturumu getOturum() { return oturum; }
+    public void setOturum(YoklamaOturumu oturum) { this.oturum = oturum; }
 
     public Ders getDers() { return ders; }
     public void setDers(Ders ders) { this.ders = ders; }
@@ -41,4 +62,10 @@ public class Yoklama {
 
     public LocalDate getTarih() { return tarih; }
     public void setTarih(LocalDate tarih) { this.tarih = tarih; }
+
+    public OffsetDateTime getKayitZamani() { return kayitZamani; }
+    public void setKayitZamani(OffsetDateTime kayitZamani) { this.kayitZamani = kayitZamani; }
+
+    public String getKaynak() { return kaynak; }
+    public void setKaynak(String kaynak) { this.kaynak = kaynak; }
 }
