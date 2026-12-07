@@ -183,9 +183,23 @@ class Iz {
   String? ogrenciNo;
   double skor = 0;
 
-  /// Kesinleşti (ya da hoca elle onayladı); artık tanıma denenmez.
+  /// Kesinleşti (ya da hoca elle onayladı). Kilitli iz yalnızca arada bir doğrulanır
+  /// ([IzTakipci.taranacaklar]); elle onaylı iz hiç doğrulanmaz.
   bool kilitli = false;
   bool elle = false;
+
+  /// Takipçi bu izin başka bir yüze geçmiş olabileceğinden şüpheleniyor (ML Kit numarası değişti
+  /// ya da uzun kopmadan sonra eşleşti). Kilitliyse ilk boş yerde hemen doğrulanır.
+  bool supheli = false;
+
+  /// Kilitli izin doğrulamada üst üste kaç kez reddedildiği ([dogrulamaRetSiniri]'nda kilit açılır).
+  int ret = 0;
+
+  /// Kilitli iz en son ne zaman doğrulamaya seçildi (ms). null: kilitlendi, sayaç henüz başlamadı.
+  int? sonDogrulamaMs;
+
+  /// Üst üste bu kadar ret gelirse kilit açılır. Tek bulanık kare ya da kafa dönüşü kutuyu titretmesin.
+  static const dogrulamaRetSiniri = 2;
 
   /// Bu karede başka bir iz aynı öğrenciyi daha güçlü sahiplendi.
   bool cakisma = false;
@@ -202,7 +216,11 @@ class Iz {
     sonTarama = kare;
     sonOy = oy;
     if (vektor != null) sonVektor = vektor;
-    if (kilitli) return;
+    supheli = false;
+    if (kilitli) {
+      if (!elle) _dogrula(oy, a);
+      return;
+    }
     oylar.add(oy);
     if (oylar.length > 8) oylar.removeAt(0);
     final (d, no, s) = karar(oylar, a);
@@ -212,11 +230,36 @@ class Iz {
     if (d == IzDurum.kesin) kilitli = true;
   }
 
+  /// Kilitli izin doğrulama oyu: aynı öğrenci ve skor [KararAyari.dusuk] üstündeyse geçer;
+  /// başka öğrenci ya da düşük skor bir ret sayılır. Üst üste [dogrulamaRetSiniri] ret → kilit açılır,
+  /// oylar silinir, iz sıfırdan taranır. Yoklama kaydına dokunulmaz (VAR geri alınmaz).
+  void _dogrula(Oy oy, KararAyari a) {
+    if (oy.ogrenciNo == ogrenciNo && oy.skor >= a.dusuk) {
+      ret = 0;
+      return;
+    }
+    ret++;
+    if (ret >= dogrulamaRetSiniri) _kilidiAc();
+  }
+
+  void _kilidiAc() {
+    kilitli = false;
+    oylar.clear();
+    kararDurum = IzDurum.taraniyor;
+    ogrenciNo = null;
+    skor = 0;
+    ret = 0;
+    supheli = false;
+    sonDogrulamaMs = null;
+  }
+
   void elleOnayla(String no) {
     ogrenciNo = no;
     kararDurum = IzDurum.kesin;
     kilitli = true;
     elle = true;
+    supheli = false;
+    ret = 0;
   }
 
   /// Ekranda görünecek durum.
@@ -229,12 +272,21 @@ class Iz {
 }
 
 /// ML Kit'in takip numarası küçük hareketlerde sıfırlanabildiği için kendi takipçimiz:
-/// önce aynı ML Kit numarası, sonra kutu örtüşmesi (IoU), sonra yakınlık + benzer boyut.
+/// önce aynı ML Kit numarası, sonra kutu örtüşmesi (IoU), sonra (yalnızca kısa kopmalarda)
+/// yakınlık + benzer boyut.
+///
+/// Yanlış yüze geçme riskli eşleşmelerde iz [Iz.supheli] işaretlenir: ML Kit numarası değiştiyse
+/// ya da iz [kisaKopma]'dan uzun kaybolup geri eşleştiyse. Elle onaylı iz uzun kopmadan sonra
+/// yalnızca aynı ML Kit numarasıyla devam eder; başka yüz onu devralamaz.
 class IzTakipci {
-  IzTakipci({this.kayipSiniri = 10});
+  IzTakipci({this.kayipSiniri = 10, this.kisaKopma = 2});
 
   /// Bir iz bu kadar kare görünmezse silinir (~0,6 sn).
   final int kayipSiniri;
+
+  /// İz en fazla bu kadar kare görünmediyse "kısa kopma" sayılır: yakınlık kuralı yalnızca o zaman
+  /// uygulanır. Daha uzun kopmadan sonra aynı yerde beliren yüz yeni iz olarak başlar.
+  final int kisaKopma;
 
   final List<Iz> izler = [];
   int _sonId = 0;
@@ -247,7 +299,7 @@ class IzTakipci {
     final adaylar = <(double, Iz, int)>[];
     for (final iz in izler) {
       for (var j = 0; j < yuzler.length; j++) {
-        final s = _benzerlik(iz, yuzler[j]);
+        final s = _benzerlik(iz, yuzler[j], kisaKopma);
         if (s > 0) adaylar.add((s, iz, j));
       }
     }
@@ -260,6 +312,10 @@ class IzTakipci {
       eslesenIz.add(iz);
       eslesenYuz.add(j);
       final y = yuzler[j];
+      final ayniNumara = y.mlkitId != null && y.mlkitId == iz.mlkitId;
+      final numaraDegisti = y.mlkitId != null && iz.mlkitId != null && y.mlkitId != iz.mlkitId;
+      final uzunKopma = iz.gorulmeyen > kisaKopma;
+      if (numaraDegisti || (uzunKopma && !ayniNumara)) iz.supheli = true;
       iz
         ..kutu = Rect.lerp(iz.kutu, y.kutu, 0.7)!
         ..hamKutu = y.kutu
@@ -278,8 +334,11 @@ class IzTakipci {
     }
   }
 
-  static double _benzerlik(Iz iz, IzGirdisi y) {
+  static double _benzerlik(Iz iz, IzGirdisi y, int kisaKopma) {
     if (y.mlkitId != null && y.mlkitId == iz.mlkitId) return 2; // ML Kit aynı kişi diyor
+    final uzunKopma = iz.gorulmeyen > kisaKopma;
+    // Elle onay kesindir ve doğrulanmaz: uzun kopmadan sonra başka bir yüz onu devralamasın.
+    if (uzunKopma && iz.elle) return 0;
     final a = iz.hamKutu, b = y.kutu;
     final kesisim = a.intersect(b);
     final io = (kesisim.width > 0 && kesisim.height > 0)
@@ -287,6 +346,8 @@ class IzTakipci {
         : 0.0;
     if (io >= 0.25) return io;
     // Hızlı harekette örtüşme kalmayabilir: merkezler yakın ve boyutlar benzerse yine aynı iz.
+    // Yalnızca kısa kopmalarda; uzun kopmadan sonra aynı yerdeki yüz büyük olasılıkla başka biri.
+    if (uzunKopma) return 0;
     final oran = b.width / a.width;
     if (oran < 0.6 || oran > 1.6) return 0;
     final mesafe = (a.center - b.center).distance;
@@ -296,19 +357,45 @@ class IzTakipci {
   }
 
   /// Bu karede tanıması yapılacak izler. Ayrıca her canlı izin [Iz.uygun] bilgisini günceller.
-  List<Iz> taranacaklar({required int enFazla, required double minGenislik, required double maxYaw, int aralik = 2}) {
-    final l = <Iz>[];
+  ///
+  /// Önce kilitsiz izler (önce hiç oyu olmayanlar, sonra büyük/yakın yüzler); yer kalırsa
+  /// doğrulanacak kilitli izler: önce şüpheliler, sonra [dogrulamaMs]'den uzun süredir doğrulanmayanlar.
+  /// Elle onaylı izler doğrulanmaz. [zamanMs] testler için (yoksa şimdiki zaman).
+  List<Iz> taranacaklar({
+    required int enFazla,
+    required double minGenislik,
+    required double maxYaw,
+    int aralik = 2,
+    int dogrulamaMs = 1000,
+    int? zamanMs,
+  }) {
+    final simdi = zamanMs ?? DateTime.now().millisecondsSinceEpoch;
+    final yeni = <Iz>[], dogrulanacak = <Iz>[];
     for (final iz in canlilar) {
       iz.uygun = iz.hamKutu.width >= minGenislik && iz.yaw.abs() <= maxYaw;
-      if (!iz.kilitli && iz.uygun && kare - iz.sonTarama >= aralik) l.add(iz);
+      if (!iz.kilitli) {
+        if (iz.uygun && kare - iz.sonTarama >= aralik) yeni.add(iz);
+        continue;
+      }
+      if (iz.elle) continue;
+      iz.sonDogrulamaMs ??= simdi; // kilitlendiği an sayılır; ilk düzenli doğrulama ~1 sn sonra
+      final zamani = iz.supheli || simdi - iz.sonDogrulamaMs! >= dogrulamaMs;
+      if (zamani && iz.uygun && kare - iz.sonTarama >= aralik) dogrulanacak.add(iz);
     }
-    // Önce hiç oyu olmayanlar, sonra büyük (yakın) yüzler.
-    l.sort((a, b) {
+    yeni.sort((a, b) {
       final o = a.oylar.length.compareTo(b.oylar.length);
       if (o != 0) return o;
       return (b.hamKutu.width * b.hamKutu.height).compareTo(a.hamKutu.width * a.hamKutu.height);
     });
-    return l.take(enFazla).toList();
+    dogrulanacak.sort((a, b) {
+      if (a.supheli != b.supheli) return a.supheli ? -1 : 1;
+      return a.sonDogrulamaMs!.compareTo(b.sonDogrulamaMs!);
+    });
+    final secilen = [...yeni, ...dogrulanacak].take(enFazla).toList();
+    for (final iz in secilen) {
+      if (iz.kilitli) iz.sonDogrulamaMs = simdi;
+    }
+    return secilen;
   }
 
   /// Aynı öğrenci aynı anda iki görünen yüze verilmez: kilitli/elle olan, sonra kesin, sonra

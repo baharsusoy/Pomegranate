@@ -156,6 +156,192 @@ void main() {
     });
   });
 
+  group('Sorun 3: kutu yeni yüze geçmesin', () {
+    IzGirdisi y(double x, double yy, {int? id, double w = 100}) => IzGirdisi(Rect.fromLTWH(x, yy, w, w), id, 0);
+    List<Iz> tara(IzTakipci t, int ms, {int enFazla = 2}) =>
+        t.taranacaklar(enFazla: enFazla, minGenislik: 56, maxYaw: 30, zamanMs: ms);
+
+    /// Takipçideki tek izi '1' numaralı öğrenciye kesinleştirir.
+    Iz kilitle(IzTakipci t, {String no = '1'}) {
+      final iz = t.izler.single;
+      for (var i = 0; i < 3; i++) {
+        iz.oyEkle(Oy(no, 0.8, 0.4), a, t.kare);
+      }
+      expect(iz.kilitli, isTrue);
+      return iz;
+    }
+
+    // ---- Katman 1: takipçi
+
+    test('ML Kit numarası değişince iz aynı kalır ama şüpheli olur', () {
+      final t = IzTakipci();
+      t.guncelle([y(100, 100, id: 1)]);
+      final iz = t.izler.single;
+      t.guncelle([y(105, 100, id: 7)]);
+      expect(t.izler.single, same(iz));
+      expect(iz.supheli, isTrue);
+    });
+
+    test('ML Kit numarası aynıysa ya da yeni yüzde numara yoksa şüpheli olmaz', () {
+      final t = IzTakipci();
+      t.guncelle([y(100, 100, id: 1)]);
+      t.guncelle([y(105, 100, id: 1)]);
+      t.guncelle([y(110, 100)]);
+      expect(t.izler.single.supheli, isFalse);
+    });
+
+    test('yakınlık kuralı yalnızca kısa kopmada: 2 kare kayıp → aynı iz', () {
+      final t = IzTakipci();
+      t.guncelle([y(100, 100)]);
+      final iz = t.izler.single;
+      t.guncelle([]);
+      t.guncelle([]);
+      t.guncelle([y(170, 100)]); // IoU ≈ 0,18: örtüşme yetmez, yakınlık kuralı
+      expect(t.canlilar.single, same(iz));
+    });
+
+    test('3 kareden uzun kopmadan sonra aynı yerde beliren yüz yeni iz olur', () {
+      final t = IzTakipci();
+      t.guncelle([y(100, 100)]);
+      final iz = t.izler.single;
+      t.guncelle([]);
+      t.guncelle([]);
+      t.guncelle([]);
+      t.guncelle([y(170, 100)]);
+      expect(t.canlilar.single, isNot(same(iz)));
+    });
+
+    test('uzun kopmadan sonra kutu örtüşmesiyle eşleşen iz şüpheli olur', () {
+      final t = IzTakipci();
+      t.guncelle([y(100, 100)]);
+      final iz = t.izler.single;
+      for (var i = 0; i < 4; i++) {
+        t.guncelle([]);
+      }
+      t.guncelle([y(105, 100)]); // IoU yüksek
+      expect(t.canlilar.single, same(iz));
+      expect(iz.supheli, isTrue);
+    });
+
+    test('elle onaylı iz uzun kopmadan sonra başka yüze geçmez; aynı ML Kit numarasıyla devam eder', () {
+      final t = IzTakipci();
+      t.guncelle([y(100, 100, id: 1)]);
+      final iz = t.izler.single..elleOnayla('9');
+      for (var i = 0; i < 4; i++) {
+        t.guncelle([]);
+      }
+      t.guncelle([y(100, 100, id: 2)]); // aynı sandalye, başka kişi
+      expect(t.canlilar.single, isNot(same(iz)));
+      expect(iz.ogrenciNo, '9'); // elle onay bozulmadı
+
+      final t2 = IzTakipci();
+      t2.guncelle([y(100, 100, id: 1)]);
+      final iz2 = t2.izler.single..elleOnayla('9');
+      for (var i = 0; i < 4; i++) {
+        t2.guncelle([]);
+      }
+      t2.guncelle([y(100, 100, id: 1)]);
+      expect(t2.canlilar.single, same(iz2));
+    });
+
+    // ---- Katman 2: kilitli izlerin doğrulanması
+
+    test('kilitli iz yaklaşık saniyede bir doğrulanır', () {
+      final t = IzTakipci();
+      t.guncelle([y(100, 100)]);
+      final iz = kilitle(t);
+      t.guncelle([y(100, 100)]);
+      t.guncelle([y(100, 100)]);
+      expect(tara(t, 0), isEmpty); // kilitlendiği an sayaç başlar
+      expect(tara(t, 500), isEmpty);
+      expect(tara(t, 1000), [iz]);
+      t.guncelle([y(100, 100)]);
+      t.guncelle([y(100, 100)]);
+      expect(tara(t, 1500), isEmpty);
+      expect(tara(t, 2000), [iz]);
+    });
+
+    test('şüpheli kilitli iz hemen doğrulanır', () {
+      final t = IzTakipci();
+      t.guncelle([y(100, 100, id: 1)]);
+      final iz = kilitle(t);
+      t.guncelle([y(100, 100, id: 1)]);
+      t.guncelle([y(100, 100, id: 1)]);
+      expect(tara(t, 0), isEmpty);
+      t.guncelle([y(105, 100, id: 2)]); // telefon başka yüze döndü, ML Kit numarası değişti
+      expect(tara(t, 100), [iz]);
+    });
+
+    test('doğrulama en sonda: yer yoksa önce yeni yüzler taranır, toplam sınır aşılmaz', () {
+      final t = IzTakipci();
+      t.guncelle([y(100, 100)]);
+      final kilitli = kilitle(t);
+      t.guncelle([y(100, 100), y(600, 100)]);
+      t.guncelle([y(100, 100), y(600, 100)]);
+      final yeni = t.izler.firstWhere((i) => !identical(i, kilitli));
+      tara(t, 0, enFazla: 0); // sayacı başlat
+      expect(tara(t, 2000, enFazla: 1), [yeni]); // tek yer: yeni yüz kazanır, kilitli bekler
+      expect(tara(t, 2000, enFazla: 2), [yeni, kilitli]); // yer artınca kilitli de doğrulanır
+    });
+
+    test('doğrulama: aynı öğrenci ve skor düşük eşiğin üstünde → geçer, ret sıfırlanır', () {
+      final t = IzTakipci();
+      t.guncelle([y(100, 100)]);
+      final iz = kilitle(t);
+      iz.oyEkle(const Oy('2', 0.8, 0.4), a, 10); // 1 ret
+      expect(iz.ret, 1);
+      iz.oyEkle(const Oy('1', 0.60, 0.4), a, 20); // 0.60 ≥ dusuk 0.58 → geçer
+      expect(iz.ret, 0);
+      expect(iz.kilitli, isTrue);
+      expect(iz.ogrenciNo, '1');
+    });
+
+    test('doğrulama: tek ret kilidi açmaz (tek bulanık kare kutuyu titretmez)', () {
+      final t = IzTakipci();
+      t.guncelle([y(100, 100)]);
+      final iz = kilitle(t);
+      iz.oyEkle(const Oy('1', 0.40, 0.3), a, 10); // aynı kişi ama düşük skor → ret
+      expect(iz.kilitli, isTrue);
+      expect(iz.gorunen, IzDurum.kesin);
+      iz.oyEkle(const Oy('1', 0.75, 0.4), a, 20);
+      iz.oyEkle(const Oy('2', 0.75, 0.4), a, 30); // ret yine 1: üst üste değil
+      expect(iz.kilitli, isTrue);
+    });
+
+    test('doğrulama: üst üste 2 ret → kilit açılır, oylar silinir, kutu beyaza döner, sıfırdan taranır', () {
+      final t = IzTakipci();
+      t.guncelle([y(100, 100)]);
+      final iz = kilitle(t);
+      iz.oyEkle(const Oy('2', 0.8, 0.4), a, t.kare);
+      iz.oyEkle(const Oy('2', 0.8, 0.4), a, t.kare);
+      expect(iz.kilitli, isFalse);
+      expect(iz.oylar, isEmpty);
+      expect(iz.ogrenciNo, isNull);
+      expect(iz.gorunen, IzDurum.taraniyor);
+      t.guncelle([y(100, 100)]);
+      t.guncelle([y(100, 100)]);
+      expect(tara(t, 5000), [iz]); // artık yeni yüz gibi taranır
+      for (var i = 0; i < 3; i++) {
+        iz.oyEkle(const Oy('2', 0.8, 0.4), a, t.kare);
+      }
+      expect(iz.kilitli, isTrue);
+      expect(iz.ogrenciNo, '2'); // B tanındı (A'nın VAR'ı ekranda ayrı tutulur, burada silinmez)
+    });
+
+    test('elle onaylı iz doğrulanmaz ve geri alınmaz', () {
+      final t = IzTakipci();
+      t.guncelle([y(100, 100, id: 1)]);
+      final iz = t.izler.single..elleOnayla('9');
+      t.guncelle([y(105, 100, id: 2)]); // numara değişti bile
+      expect(tara(t, 0), isEmpty);
+      expect(tara(t, 10000), isEmpty);
+      iz.oyEkle(const Oy('2', 0.9, 0.4), a, 10);
+      iz.oyEkle(const Oy('2', 0.9, 0.4), a, 20);
+      expect(iz.kilitli, isTrue);
+      expect(iz.ogrenciNo, '9');
+    });
+  });
+
   group('KareVeri', () {
     // 4×2 ham kare, Y = 10·x + y, renk nötr (UV = 128).
     KareVeri kare(int donus) {
