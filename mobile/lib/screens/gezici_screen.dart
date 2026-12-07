@@ -13,6 +13,7 @@ import '../face/akis_tespit.dart';
 import '../face/face_service.dart';
 import '../face/gezici_tanima.dart';
 import '../face/yuz_girdisi.dart';
+import '../face/zaman_siniri.dart';
 import '../kuyruk.dart';
 import '../models/models.dart';
 import '../rapor/oturum_excel.dart' show oturumSayisi;
@@ -50,6 +51,14 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
   static const _karedeEnFazlaTanima = 2; // bir karede en fazla kaç yüze model çalışır
   static const _minYuzGenisligi = 56.0; // dik görüntüde piksel; daha küçüğü "yaklaş"
   static const _maxYaw = 30.0; // derece; daha yana dönük yüz denenmez
+
+  /// Saniyede en fazla kaç kare işlenir (yüz tespiti + tanıma). Telefon bir kareyi bitirir bitirmez
+  /// yenisine geçmesin, işlemci dinlensin: ısınmayı en çok bu azaltır. Önizleme yine akıcı kalır.
+  /// Kesinleşme yavaş gelirse 12–15'e çıkarılabilir.
+  static const _hedefKareSn = 10;
+
+  /// Onay sesi: çalar bu süre sonra durdurulup havuza geri verilir (onay.wav ≈ 1,41 sn).
+  static const _sesSuresi = Duration(milliseconds: 1500);
 
   static const _yesil = Color(0xFF3FBF7F);
   static const _turuncu = Color(0xFFF2B33D);
@@ -98,6 +107,15 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
 
   /// Bir kare işlenirken gelen kareler atılır (gecikme birikmesin).
   bool _isleniyor = false;
+
+  /// İşlenen kare hızı sınırı ([_hedefKareSn]).
+  final _kareSiniri = ZamanSiniri(
+    const Duration(microseconds: 1000000 ~/ _hedefKareSn),
+    tolerans: const Duration(milliseconds: 10),
+  );
+
+  /// Aynı anda birkaç kişi tanınınca 300 ms içinde tek ses.
+  final _sesSiniri = ZamanSiniri(const Duration(milliseconds: 300));
   List<KutuGorunum> _kutular = const [];
   Size? _goruntuBoyutu;
 
@@ -191,10 +209,16 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
     }
   }
 
+  /// lowLatency modunda AudioPool "çalma bitti" olayını dinlemez: start()'ın döndürdüğü durdurma
+  /// fonksiyonu çağrılmazsa çalar havuza dönmez, her tanımada yeni bir yerel çalar açılır ve hiç
+  /// kapanmaz. Bu yüzden ses bitince durdurulur.
   void _sesCal() {
     if (!AppScope.read(context).onaySesi) return;
     final s = _ses;
-    if (s != null) unawaited(s.start().then((_) {}, onError: (_) {}));
+    if (s == null || !_sesSiniri.izinVer(DateTime.now())) return;
+    unawaited(s.start().then((durdur) {
+      Timer(_sesSuresi, () => unawaited(durdur().then((_) {}, onError: (_) {})));
+    }, onError: (_) {}));
   }
 
   // ---------------------------------------------------------------- kamera
@@ -299,6 +323,7 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
 
   Future<void> _kareGeldi(CameraImage kare, CameraDescription d) async {
     if (_isleniyor || !mounted) return;
+    if (!_kareSiniri.izinVer(DateTime.now())) return; // saniyede en fazla _hedefKareSn kare
     _isleniyor = true;
     final sw = Stopwatch()..start();
     try {
