@@ -6,20 +6,49 @@ import 'face_service.dart';
 
 /// Gezici taramada bir yüzün (izin) ekranda nasıl göründüğü.
 enum IzDurum {
-  /// Henüz tanınmaya çalışılmadı / ilk oylar bekleniyor → beyaz kutu.
+  /// Henüz tanınmaya çalışılmadı / ilk oylar bekleniyor -> beyaz kutu.
   taraniyor,
 
-  /// Çok küçük ya da çok yana dönük; tanıma denenmiyor → soluk kutu, "yaklaş".
+  /// Çok küçük ya da çok yana dönük; tanıma denenmiyor -> soluk kutu, "yaklaş".
   uzak,
 
-  /// Kimseye benzemiyor → kırmızı kutu, "?".
+  /// Kimseye benzemiyor -> kırmızı kutu, "?".
   bilinmiyor,
 
-  /// Bir öğrenciye benziyor ama emin değil → turuncu kutu, "Ad Soyad?".
+  /// Bir öğrenciye benziyor ama emin değil -> turuncu kutu, "Ad Soyad?".
   tahmin,
 
-  /// Emin → yeşil kutu, "Ad Soyad". Yoklamaya VAR yazılır.
+  /// Emin -> yeşil kutu, "Ad Soyad". Yoklamaya VAR yazılır.
   kesin,
+}
+
+/// Bir öğrencinin kendi vektörleri içindeki bozuk/aykırı kareleri eler.
+/// 3+ vektörü olan kayıtlarda, diğer kendi vektörlerinin hiçbiriyle en az [minKendiBenzerlik]
+/// benzeşmeyen kare (ör. odaklanmamış ilk kayıt karesi) atılır; hiçbir zaman tüm liste boşaltılmaz.
+List<List<double>> aykiriVektorleriEle(List<List<double>> vektorler, {double minKendiBenzerlik = 0.55}) {
+  if (vektorler.length < 3) return vektorler;
+  final temiz = <List<double>>[];
+  for (var i = 0; i < vektorler.length; i++) {
+    var enIyi = -1.0;
+    for (var j = 0; j < vektorler.length; j++) {
+      if (i == j) continue;
+      final s = FaceService.kosinus(vektorler[i], vektorler[j]);
+      if (s > enIyi) enIyi = s;
+    }
+    if (enIyi >= minKendiBenzerlik) temiz.add(vektorler[i]);
+  }
+  return temiz.isEmpty ? vektorler : temiz;
+}
+
+/// Yeni bir kayıt karesinin, aynı oturumda daha önce alınan karelerle tutarlı olup olmadığını döner.
+bool kayitVektorTutarliMi(List<double> yeni, List<List<double>> mevcutlar, {double minBenzerlik = 0.55}) {
+  if (mevcutlar.isEmpty) return true;
+  var enIyi = -1.0;
+  for (final v in mevcutlar) {
+    final s = FaceService.kosinus(yeni, v);
+    if (s > enIyi) enIyi = s;
+  }
+  return enIyi >= minBenzerlik;
 }
 
 /// Bir öğrencinin önceden çözülmüş yüz vektörleri (her karede JSON çözmemek için).
@@ -27,15 +56,113 @@ class AdayVektor {
   AdayVektor(this.ogrenci, this.vektorler);
 
   final Ogrenci ogrenci;
-
-  /// Kayıttaki vektörler + hocanın onaylarından öğrenilen canlı görüntü vektörleri.
   final List<List<double>> vektorler;
 
-  /// [ogrenilen]: öğrenci no → telefonda saklanan ek vektörler (hoca onayından).
+  /// [ogrenilen]: öğrenci no -> telefonda saklanan ek vektörler (hoca onayından).
   static List<AdayVektor> hazirla(List<Ogrenci> ogrenciler, {Map<String, List<List<double>>> ogrenilen = const {}}) => [
         for (final o in ogrenciler)
-          if ([...?o.vektor?.vektorler, ...?ogrenilen[o.ogrenciNo]] case final v when v.isNotEmpty) AdayVektor(o, v),
+          if ([...aykiriVektorleriEle(o.vektor?.vektorler ?? const []), ...?ogrenilen[o.ogrenciNo]] case final v
+              when v.isNotEmpty)
+            AdayVektor(o, v),
       ];
+}
+
+/// Galeri ölçekli hızlı eşleştirici.
+/// MobileFaceNet vektörleri dar bir konide yığıldığı için (>=12 öğrencide) galeri ortalaması
+/// büzülme katsayısıyla (n / (n + 15)) çıkarılıp yeniden normalize edilir; bu işlem yeniden kayıt
+/// gerektirmeden sınıflar arası yanlış benzerliği düşürür.
+class GaleriIndeksi {
+  GaleriIndeksi(List<AdayVektor> adaylar, {this.minMerkezlemeOgrenci = 12}) : _adaylar = List.of(adaylar) {
+    _yenidenKur();
+  }
+
+  final int minMerkezlemeOgrenci;
+  final List<AdayVektor> _adaylar;
+
+  List<double>? _ortalama;
+  double _alfa = 0;
+  List<AdayVektor> _aktif = const [];
+
+  bool get isEmpty => _adaylar.isEmpty;
+  bool get isNotEmpty => _adaylar.isNotEmpty;
+  int get ogrenciSayisi => _adaylar.length;
+  double get merkezlemeKatsayisi => _alfa;
+
+  void _yenidenKur() {
+    final n = _adaylar.length;
+    if (n < minMerkezlemeOgrenci) {
+      _ortalama = null;
+      _alfa = 0;
+      _aktif = _adaylar;
+      return;
+    }
+    final dim = _adaylar.first.vektorler.first.length;
+    final toplam = List<double>.filled(dim, 0);
+    var sayilan = 0;
+    for (final a in _adaylar) {
+      final merkez = _ortalamaBirim(a.vektorler, dim);
+      if (merkez == null) continue;
+      for (var i = 0; i < dim; i++) {
+        toplam[i] += merkez[i];
+      }
+      sayilan++;
+    }
+    if (sayilan < minMerkezlemeOgrenci) {
+      _ortalama = null;
+      _alfa = 0;
+      _aktif = _adaylar;
+      return;
+    }
+    final inv = 1.0 / sayilan;
+    final ort = List<double>.generate(dim, (i) => toplam[i] * inv, growable: false);
+    final alfa = sayilan / (sayilan + 15.0);
+    _ortalama = ort;
+    _alfa = alfa;
+    _aktif = [
+      for (final a in _adaylar)
+        AdayVektor(
+          a.ogrenci,
+          [for (final v in a.vektorler) _merkezle(v, ort, alfa)],
+        ),
+    ];
+  }
+
+  /// Hoca elle onayladığında öğrenilen vektörü canlı indekse ekler.
+  void ogrenilenEkle(Ogrenci ogrenci, List<double> vektor) {
+    final i = _adaylar.indexWhere((a) => a.ogrenci.ogrenciNo == ogrenci.ogrenciNo);
+    if (i >= 0) {
+      _adaylar[i].vektorler.add(vektor);
+    } else {
+      _adaylar.add(AdayVektor(ogrenci, [vektor]));
+    }
+    _yenidenKur();
+  }
+
+  Oy oyVer(List<double> emb) {
+    final ort = _ortalama;
+    final q = (ort != null && _alfa > 0 && emb.length == ort.length) ? _merkezle(emb, ort, _alfa) : emb;
+    return _oyVerIc(q, _aktif);
+  }
+
+  static List<double>? _ortalamaBirim(List<List<double>> vektorler, int dim) {
+    final t = List<double>.filled(dim, 0);
+    var n = 0;
+    for (final v in vektorler) {
+      if (v.length != dim) continue;
+      for (var i = 0; i < dim; i++) {
+        t[i] += v[i];
+      }
+      n++;
+    }
+    if (n == 0) return null;
+    return FaceService.normalize(t);
+  }
+
+  static List<double> _merkezle(List<double> v, List<double> ort, double alfa) {
+    if (v.length != ort.length) return v;
+    final c = List<double>.generate(v.length, (i) => v[i] - alfa * ort[i], growable: false);
+    return FaceService.normalize(c);
+  }
 }
 
 /// Tek bir karedeki tek bir tanıma denemesinin sonucu.
@@ -45,7 +172,7 @@ class Oy {
   /// En benzeyen öğrenci (aday yoksa null).
   final String? ogrenciNo;
 
-  /// En iyi benzerlik ve EN İYİ İKİNCİ ÖĞRENCİNİN benzerliği.
+  /// En iyi benzerlik ve en iyi ikinci öğrencinin benzerliği.
   final double skor, ikinciSkor;
 
   double get fark => skor - ikinciSkor;
@@ -53,7 +180,9 @@ class Oy {
 
 /// Vektörü bütün adaylarla karşılaştırır; en iyi öğrenciyi ve ondan sonraki
 /// en iyi (başka) öğrencinin skorunu döner.
-Oy oyVer(List<double> emb, List<AdayVektor> adaylar) {
+Oy oyVer(List<double> emb, List<AdayVektor> adaylar) => _oyVerIc(emb, adaylar);
+
+Oy _oyVerIc(List<double> emb, List<AdayVektor> adaylar) {
   String? enIyi;
   var s1 = -1.0, s2 = -1.0;
   for (final a in adaylar) {
@@ -86,6 +215,8 @@ class KararAyari {
     this.tutarlilik = true,
     this.kucukYuzSiniri = 72,
     this.kucukGerekliOy = 4,
+    this.hizliSkorFark = 0.08,
+    this.hizliMarj = 0.14,
   });
 
   /// Ayarlar'daki eşik: bu ve üstü "güçlü" oy.
@@ -97,30 +228,28 @@ class KararAyari {
   /// Güçlü oy için 1. öğrencinin 2. öğrenciden en az bu kadar önde olması gerekir.
   final double marj;
 
-  /// Tutarlılık kuralı: skor [yuksek]'e ulaşmasa da (canlı video karesi kayıt fotoğrafından
-  /// düşük kalitede olduğu için sık olur) aynı öğrenci [tutarliAlt] üstünde ve 2. adaydan en az bu kadar
-  /// önde, son oyların en az [gerekliOy]'unda çıkıyorsa ve başka öğrenci araya girmiyorsa → kesin.
+  /// Tutarlılık kuralı: aynı öğrenci [tutarliAlt] üstünde ve 2. adaydan en az bu kadar
+  /// önde, son oyların en az [gerekliOy]'unda çıkıyorsa ve başka öğrenci araya girmiyorsa -> kesin.
   final double tutarliMarj;
-
-  /// Tutarlılık kuralında skorun alt sınırı: [yuksek] − bu (varsayılan eşikle 0,70 − 0,05 = 0,65).
-  /// Önceden [dusuk] (eşik − 0,12) idi; yanlış kişi yazılmasının olası kaynağıydı.
   final double tutarliAltFark;
   double get tutarliAlt => yuksek - tutarliAltFark;
 
-  /// Son [pencere] oyun en az bu kadarı aynı öğrenciye güçlü oy olmalı → kesin.
+  /// Son [pencere] oyun en az bu kadarı aynı öğrenciye güçlü oy olmalı -> kesin.
   final int gerekliOy;
   final int pencere;
 
-  /// Tutarlılık kuralı ([tutarliMarj]) uygulansın mı. Küçük yüzlerde kapalı.
+  /// Tutarlılık ve hızlı onay kuralları uygulansın mı. Küçük yüzlerde kapalı.
   final bool tutarlilik;
 
-  /// Bundan dar (piksel, dik görüntüde) yüzler "küçük" sayılır: hizalama olmadığı için yanlış
-  /// eşleşmeye daha açıklar. Kesinleşmek için [kucukGerekliOy] oy gerekir, tutarlılık kuralı yok;
-  /// emin olunamazsa kutu turuncu kalır, hoca onaylar.
+  /// Bundan dar (piksel, dik görüntüde) yüzler "küçük" sayılır.
   final double kucukYuzSiniri;
   final int kucukGerekliOy;
 
-  /// [genislik] pikselindeki yüz için geçerli ayar.
+  /// Yakın ve net yüzlerde art arda 2 çok güçlü oy (`yuksek + hizliSkorFark` ve `fark >= hizliMarj`)
+  /// geldiğinde 3. kareyi beklemeden kesinleştirmek için.
+  final double hizliSkorFark;
+  final double hizliMarj;
+
   KararAyari yuzIcin(double genislik) => genislik >= kucukYuzSiniri
       ? this
       : KararAyari(
@@ -134,6 +263,8 @@ class KararAyari {
           tutarlilik: false,
           kucukYuzSiniri: kucukYuzSiniri,
           kucukGerekliOy: kucukGerekliOy,
+          hizliSkorFark: hizliSkorFark,
+          hizliMarj: hizliMarj,
         );
 
   factory KararAyari.esiktan(double esik) => KararAyari(yuksek: esik, dusuk: esik - 0.12);
@@ -143,6 +274,20 @@ class KararAyari {
 (IzDurum, String?, double) karar(List<Oy> oylar, KararAyari a) {
   if (oylar.isEmpty) return (IzDurum.taraniyor, null, 0);
   final son = oylar.length > a.pencere ? oylar.sublist(oylar.length - a.pencere) : oylar;
+
+  // Hızlı onay: yakın ve net yüzde art arda 2 çok güçlü oy varsa 3. kareyi bekletme.
+  if (a.tutarlilik && son.length >= 2) {
+    final a1 = son[son.length - 2], a2 = son.last;
+    final hizliEsik = a.yuksek + a.hizliSkorFark;
+    if (a2.ogrenciNo != null &&
+        a1.ogrenciNo == a2.ogrenciNo &&
+        a1.skor >= hizliEsik &&
+        a2.skor >= hizliEsik &&
+        a1.fark >= a.hizliMarj &&
+        a2.fark >= a.hizliMarj) {
+      return (IzDurum.kesin, a2.ogrenciNo, math.max(a1.skor, a2.skor));
+    }
+  }
 
   // Kesin: aynı öğrenciye yeterince güçlü oy.
   final guclu = <String, int>{};
@@ -180,80 +325,80 @@ class KararAyari {
     return (IzDurum.tahmin, enIyi, enYuksek[enIyi]!);
   }
 
-  // İki ve daha fazla denemede kimseye benzemedi.
   final maks = son.map((o) => o.skor).reduce(math.max);
   if (son.length >= 2) return (IzDurum.bilinmiyor, null, maks);
   return (IzDurum.taraniyor, null, maks);
 }
 
-/// Kamera zoom'u: [istenen] seviyeyi kameranın desteklediği aralığa sabitler
-/// (ör. 2× istendi ama kamera en fazla 1,6× destekliyorsa 1,6×).
+/// Kamera zoom'u: [istenen] seviyeyi kameranın desteklediği aralığa sabitler.
 double zoomSeviyesi(double istenen, double min, double max) => istenen.clamp(min, math.max(min, max)).toDouble();
 
 /// Takipçiye verilen bir karedeki tek yüz.
 class IzGirdisi {
-  const IzGirdisi(this.kutu, this.mlkitId, this.yaw);
+  const IzGirdisi(this.kutu, this.mlkitId, this.yaw, {this.roll = 0});
 
   final Rect kutu;
   final int? mlkitId;
   final double yaw;
+  final double roll;
 }
 
 /// Kareler boyunca izlenen tek bir yüz.
 class Iz {
-  Iz(this.id, this.kutu, this.mlkitId, this.yaw) : hamKutu = kutu;
+  Iz(this.id, this.kutu, this.mlkitId, this.yaw, {this.roll = 0}) : hamKutu = kutu;
 
   final int id;
-
-  /// Ekranda çizilen (yumuşatılmış) kutu ve kırpma için son ham kutu — dik görüntü koordinatında.
   Rect kutu, hamKutu;
   int? mlkitId;
   double yaw;
+  double roll;
 
-  /// Kaç karedir görünmüyor.
   int gorulmeyen = 0;
-
-  /// Boyut ve açı tanıma için uygun mu (son karede).
   bool uygun = true;
 
   final List<Oy> oylar = [];
+  final List<List<double>> _havuz = [];
   IzDurum kararDurum = IzDurum.taraniyor;
   String? ogrenciNo;
   double skor = 0;
 
-  /// Kesinleşti (ya da hoca elle onayladı). Kilitli iz yalnızca arada bir doğrulanır
-  /// ([IzTakipci.taranacaklar]); elle onaylı iz hiç doğrulanmaz.
   bool kilitli = false;
   bool elle = false;
-
-  /// Takipçi bu izin başka bir yüze geçmiş olabileceğinden şüpheleniyor (ML Kit numarası değişti
-  /// ya da uzun kopmadan sonra eşleşti). Kilitliyse ilk boş yerde hemen doğrulanır.
   bool supheli = false;
-
-  /// Kilitli izin doğrulamada üst üste kaç kez reddedildiği ([dogrulamaRetSiniri]'nda kilit açılır).
   int ret = 0;
-
-  /// Kilitli iz en son ne zaman doğrulamaya seçildi (ms). null: kilitlendi, sayaç henüz başlamadı.
   int? sonDogrulamaMs;
 
-  /// Üst üste bu kadar ret gelirse kilit açılır. Tek bulanık kare ya da kafa dönüşü kutuyu titretmesin.
   static const dogrulamaRetSiniri = 2;
+  static const _havuzBoyutu = 4;
 
-  /// Bu karede başka bir iz aynı öğrenciyi daha güçlü sahiplendi.
   bool cakisma = false;
-
   int sonTarama = -1000;
 
-  /// Bu izden çıkarılan son vektör ve oy: hoca onaylarsa öğrenme için saklanır; teşhiste gösterilir.
-  /// Yalnızca kalite kontrolünden (netlik, yana dönüklük) geçmiş karelerden gelir: kötü kare modele
-  /// hiç verilmez ([bulanikKare]), bu yüzden hoca onayında öğrenilen vektör de iyi kareden olur.
   List<double>? sonVektor;
   Oy? sonOy;
-
-  /// Son denenen karenin netliği ([keskinlik]); teşhis için.
   double? sonKeskinlik;
 
   bool get canli => gorulmeyen == 0;
+
+  /// Aynı izdeki son temiz kare vektörlerinin L2-normalize ortalamasını döner.
+  /// Ani yüz değişiminde (önceki kareyle kosinüs < 0.50) havuz sıfırlanır ki iki kişi karışmasın.
+  List<double> havuzVektor(List<double> yeni) {
+    if (_havuz.isNotEmpty && FaceService.kosinus(_havuz.last, yeni) < 0.50) {
+      _havuz.clear();
+    }
+    _havuz.add(yeni);
+    if (_havuz.length > _havuzBoyutu) _havuz.removeAt(0);
+    if (_havuz.length == 1) return yeni;
+    final dim = yeni.length;
+    final top = List<double>.filled(dim, 0);
+    for (final v in _havuz) {
+      if (v.length != dim) continue;
+      for (var i = 0; i < dim; i++) {
+        top[i] += v[i];
+      }
+    }
+    return FaceService.normalize(top);
+  }
 
   void oyEkle(Oy oy, KararAyari a, int kare, {List<double>? vektor}) {
     sonTarama = kare;
@@ -266,7 +411,6 @@ class Iz {
     }
     oylar.add(oy);
     if (oylar.length > 8) oylar.removeAt(0);
-    // Uzaktaki (küçük) yüzlere daha sıkı kural: oyun eklendiği andaki yüz genişliğine göre.
     final (d, no, s) = karar(oylar, a.yuzIcin(hamKutu.width));
     kararDurum = d;
     ogrenciNo = no;
@@ -274,16 +418,11 @@ class Iz {
     if (d == IzDurum.kesin) kilitli = true;
   }
 
-  /// Kare bulanık olduğu için model çalıştırılmadı: oy yok, ama denendi sayılır (aynı iz her karede
-  /// yer kapmasın). Şüphe işareti durur; iz bir sonraki iyi karede doğrulanır.
   void bulanikKare(int kare, double keskinlik) {
     sonTarama = kare;
     sonKeskinlik = keskinlik;
   }
 
-  /// Kilitli izin doğrulama oyu: aynı öğrenci ve skor [KararAyari.dusuk] üstündeyse geçer;
-  /// başka öğrenci ya da düşük skor bir ret sayılır. Üst üste [dogrulamaRetSiniri] ret → kilit açılır,
-  /// oylar silinir, iz sıfırdan taranır. Yoklama kaydına dokunulmaz (VAR geri alınmaz).
   void _dogrula(Oy oy, KararAyari a) {
     if (oy.ogrenciNo == ogrenciNo && oy.skor >= a.dusuk) {
       ret = 0;
@@ -296,6 +435,7 @@ class Iz {
   void _kilidiAc() {
     kilitli = false;
     oylar.clear();
+    _havuz.clear();
     kararDurum = IzDurum.taraniyor;
     ogrenciNo = null;
     skor = 0;
@@ -313,7 +453,6 @@ class Iz {
     ret = 0;
   }
 
-  /// Ekranda görünecek durum.
   IzDurum get gorunen {
     if (cakisma) return IzDurum.bilinmiyor;
     if (kilitli) return IzDurum.kesin;
@@ -322,21 +461,12 @@ class Iz {
   }
 }
 
-/// ML Kit'in takip numarası küçük hareketlerde sıfırlanabildiği için kendi takipçimiz:
-/// önce aynı ML Kit numarası, sonra kutu örtüşmesi (IoU), sonra (yalnızca kısa kopmalarda)
-/// yakınlık + benzer boyut.
-///
-/// Yanlış yüze geçme riskli eşleşmelerde iz [Iz.supheli] işaretlenir: ML Kit numarası değiştiyse
-/// ya da iz [kisaKopma]'dan uzun kaybolup geri eşleştiyse. Elle onaylı iz uzun kopmadan sonra
-/// yalnızca aynı ML Kit numarasıyla devam eder; başka yüz onu devralamaz.
+/// Kareler arası yüz takipçisi: önce ML Kit numarası, sonra kutu örtüşmesi (IoU),
+/// kısa kopmalarda yakınlık + benzer boyut.
 class IzTakipci {
   IzTakipci({this.kayipSiniri = 10, this.kisaKopma = 2});
 
-  /// Bir iz bu kadar kare görünmezse silinir (~0,6 sn).
   final int kayipSiniri;
-
-  /// İz en fazla bu kadar kare görünmediyse "kısa kopma" sayılır: yakınlık kuralı yalnızca o zaman
-  /// uygulanır. Daha uzun kopmadan sonra aynı yerde beliren yüz yeni iz olarak başlar.
   final int kisaKopma;
 
   final List<Iz> izler = [];
@@ -372,6 +502,7 @@ class IzTakipci {
         ..hamKutu = y.kutu
         ..mlkitId = y.mlkitId ?? iz.mlkitId
         ..yaw = y.yaw
+        ..roll = y.roll
         ..gorulmeyen = 0;
     }
     for (final iz in izler) {
@@ -381,14 +512,13 @@ class IzTakipci {
     for (var j = 0; j < yuzler.length; j++) {
       if (eslesenYuz.contains(j)) continue;
       final y = yuzler[j];
-      izler.add(Iz(++_sonId, y.kutu, y.mlkitId, y.yaw));
+      izler.add(Iz(++_sonId, y.kutu, y.mlkitId, y.yaw, roll: y.roll));
     }
   }
 
   static double _benzerlik(Iz iz, IzGirdisi y, int kisaKopma) {
-    if (y.mlkitId != null && y.mlkitId == iz.mlkitId) return 2; // ML Kit aynı kişi diyor
+    if (y.mlkitId != null && y.mlkitId == iz.mlkitId) return 2;
     final uzunKopma = iz.gorulmeyen > kisaKopma;
-    // Elle onay kesindir ve doğrulanmaz: uzun kopmadan sonra başka bir yüz onu devralamasın.
     if (uzunKopma && iz.elle) return 0;
     final a = iz.hamKutu, b = y.kutu;
     final kesisim = a.intersect(b);
@@ -396,8 +526,6 @@ class IzTakipci {
         ? (kesisim.width * kesisim.height) / (a.width * a.height + b.width * b.height - kesisim.width * kesisim.height)
         : 0.0;
     if (io >= 0.25) return io;
-    // Hızlı harekette örtüşme kalmayabilir: merkezler yakın ve boyutlar benzerse yine aynı iz.
-    // Yalnızca kısa kopmalarda; uzun kopmadan sonra aynı yerdeki yüz büyük olasılıkla başka biri.
     if (uzunKopma) return 0;
     final oran = b.width / a.width;
     if (oran < 0.6 || oran > 1.6) return 0;
@@ -407,11 +535,8 @@ class IzTakipci {
     return 0.2 * (1 - mesafe / sinir);
   }
 
-  /// Bu karede tanıması yapılacak izler. Ayrıca her canlı izin [Iz.uygun] bilgisini günceller.
-  ///
-  /// Önce kilitsiz izler (önce hiç oyu olmayanlar, sonra büyük/yakın yüzler); yer kalırsa
-  /// doğrulanacak kilitli izler: önce şüpheliler, sonra [dogrulamaMs]'den uzun süredir doğrulanmayanlar.
-  /// Elle onaylı izler doğrulanmaz. [zamanMs] testler için (yoksa şimdiki zaman).
+  /// Bu karede tanıması yapılacak izler. Henüz 2 oya ulaşmamış yeni yüzler ardışık karelerde
+  /// taranır (ilk tanıma süresini yarıya indirir); sonraki taramalar [aralik] ile seyrekleşir.
   List<Iz> taranacaklar({
     required int enFazla,
     required double minGenislik,
@@ -425,11 +550,12 @@ class IzTakipci {
     for (final iz in canlilar) {
       iz.uygun = iz.hamKutu.width >= minGenislik && iz.yaw.abs() <= maxYaw;
       if (!iz.kilitli) {
-        if (iz.uygun && kare - iz.sonTarama >= aralik) yeni.add(iz);
+        final etkinAralik = iz.oylar.length < 2 ? math.min(aralik, 1) : aralik;
+        if (iz.uygun && kare - iz.sonTarama >= etkinAralik) yeni.add(iz);
         continue;
       }
       if (iz.elle) continue;
-      iz.sonDogrulamaMs ??= simdi; // kilitlendiği an sayılır; ilk düzenli doğrulama ~1 sn sonra
+      iz.sonDogrulamaMs ??= simdi;
       final zamani = iz.supheli || simdi - iz.sonDogrulamaMs! >= dogrulamaMs;
       if (zamani && iz.uygun && kare - iz.sonTarama >= aralik) dogrulanacak.add(iz);
     }
@@ -449,8 +575,7 @@ class IzTakipci {
     return secilen;
   }
 
-  /// Aynı öğrenci aynı anda iki görünen yüze verilmez: kilitli/elle olan, sonra kesin, sonra
-  /// skoru yüksek olan kazanır; diğerleri "?" gösterilir.
+  /// Aynı öğrenci aynı anda iki görünen yüze verilmez.
   void tekillestir() {
     final sahip = <String, Iz>{};
     for (final iz in izler) {

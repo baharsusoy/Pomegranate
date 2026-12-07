@@ -46,7 +46,8 @@ class Ogrenci {
 
   String get bas => basHarfler(adSoyad);
 
-  YuzVektoru? get vektor => YuzVektoru.tryParse(yuzVeri);
+  /// Çözülmüş vektör önbelleği: aynı öğrenci için 12 KB JSON'u tekrar tekrar çözmez.
+  late final YuzVektoru? vektor = YuzVektoru.tryParse(yuzVeri);
 }
 
 /// `formatYoklamaListesi` çıktısı.

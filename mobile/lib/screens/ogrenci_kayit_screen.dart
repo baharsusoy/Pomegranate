@@ -3,8 +3,13 @@ import 'dart:io';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
+import '../face/akis_tespit.dart';
 import '../face/face_service.dart';
+import '../face/gezici_tanima.dart';
+import '../face/yuz_girdisi.dart';
+import '../face/zaman_siniri.dart';
 import '../kuyruk.dart';
 import '../models/models.dart';
 import '../settings.dart';
@@ -12,12 +17,7 @@ import '../theme/app_theme.dart';
 import '../widgets/nar_widgets.dart';
 
 /// 5 · Öğrenci kaydı / yüz tanıtma.
-///  * Yeni öğrenci → POST /students/enroll
-///  * [mevcut] verilirse "Yeniden tanıt" → PUT /students/{no} (yalnızca yüz verisi)
-/// Arka kamera açılır; yüz çerçeveye oturup düz baktığı sürece art arda [_hedefKare]
-/// kare otomatik alınır, her biri vektöre çevrilir, fotoğraf saklanmaz.
-/// Birden fazla kare, tek karede ışık/göz kırpma kaynaklı kötü bir vektör riskini azaltır.
-/// Kaydetmeden önce yüz, kayıtlı tüm öğrencilerle karşılaştırılır (aynı yüz iki kez kaydolmasın).
+/// Canlı kamera akışından (fotoğraf diske yazılmadan) art arda [_hedefKare] net ve tutarlı kare alır.
 class OgrenciKayitScreen extends StatefulWidget {
   const OgrenciKayitScreen({super.key, this.mevcut});
 
@@ -27,18 +27,17 @@ class OgrenciKayitScreen extends StatefulWidget {
   State<OgrenciKayitScreen> createState() => _OgrenciKayitScreenState();
 }
 
-class _OgrenciKayitScreenState extends State<OgrenciKayitScreen> {
-  // "Çerçeveye oturdu" sayılması için sınırlar (fotoğrafa oranla).
-  static const _maksYaw = 15.0; // derece; ±15°'lik doğal kafa hareketi kabul (daha fazlası "düz bakmıyor")
-  static const _maksKaymaX = 0.18; // yüz merkezi ortadan en fazla bu kadar sapabilir
-  static const _maksKaymaY = 0.22;
-  static const _minGenislik = 0.22; // yüz, fotoğraf genişliğinin en az bu kadarı olmalı
-  static const _hedefKare = 5; // kaydedilecek kare sayısı (yalnızca yeni kayıtlar; eskiler aynen çalışır)
+class _OgrenciKayitScreenState extends State<OgrenciKayitScreen> with WidgetsBindingObserver {
+  static const _maksYaw = 15.0;
+  static const _maksRoll = 20.0;
+  static const _maksKaymaX = 0.20;
+  static const _maksKaymaY = 0.24;
+  static const _minGenislik = 0.20;
+  static const _hedefKare = 5;
+  static const _kareArasi = Duration(milliseconds: 300);
 
-  /// Kabul edilen iki kare arasında en az bu kadar beklenir: kareler birbirinin aynısı olmasın,
-  /// arada kafa biraz oynasın.
-  static const _kareArasi = Duration(milliseconds: 350);
-  static const _minGozAcik = 0.4; // gözler kapalı/yarı kapalı kareler alınmasın
+  /// İki göz olasılığının ortalaması; gözlük yansımasında tek göz düşse bile kayıt kilitlenmez.
+  static const _minGozAcik = 0.30;
 
   late final TextEditingController _ad = TextEditingController(text: widget.mevcut?.adSoyad ?? '');
   late final TextEditingController _no = TextEditingController(text: widget.mevcut?.ogrenciNo ?? '');
@@ -46,12 +45,16 @@ class _OgrenciKayitScreenState extends State<OgrenciKayitScreen> {
 
   CameraController? _kamera;
   List<CameraDescription> _kameralar = [];
+  CameraDescription? _secili;
+  final AkisTespit _tespit = AkisTespit.kayit();
   FaceService? _yuz;
   String? _kameraHata;
 
   final List<List<double>> _vektorler = [];
-  bool _donguAcik = false;
-  bool _mesgul = false; // kamera değiştirilirken
+  final _kareSiniri = ZamanSiniri(const Duration(milliseconds: 180));
+  DateTime? _sonKabul;
+  bool _isleniyor = false;
+  bool _kameraIslemde = false;
   String _ipucu = 'Kamera hazırlanıyor';
   bool _kaydediyor = false;
   String? _uyari;
@@ -62,16 +65,29 @@ class _OgrenciKayitScreenState extends State<OgrenciKayitScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
     _hazirla();
   }
 
   @override
   void dispose() {
-    _donguAcik = false;
-    _kamera?.dispose();
+    WidgetsBinding.instance.removeObserver(this);
+    SystemChrome.setPreferredOrientations(const []);
+    unawaited(_kameraKapat());
+    unawaited(_tespit.kapat());
     _ad.dispose();
     _no.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
+      unawaited(_kameraKapat());
+    } else if (state == AppLifecycleState.resumed && _kamera == null && _secili != null) {
+      unawaited(_kameraAc(_secili!));
+    }
   }
 
   Future<void> _hazirla() async {
@@ -83,118 +99,169 @@ class _OgrenciKayitScreenState extends State<OgrenciKayitScreen> {
     }
     try {
       _kameralar = await availableCameras();
+      if (_kameralar.isEmpty) throw 'Cihazda kamera bulunamadı';
       final arka = _kameralar.where((k) => k.lensDirection == CameraLensDirection.back);
       await _kameraAc(arka.isNotEmpty ? arka.first : _kameralar.first);
     } catch (e) {
       if (mounted) setState(() => _kameraHata = 'Kamera açılamadı: $e');
-      return;
     }
-    unawaited(_otomatikCek());
   }
 
   Future<void> _kameraAc(CameraDescription d) async {
-    final eski = _kamera;
-    final k = CameraController(d, ResolutionPreset.medium, enableAudio: false);
-    await k.initialize();
-    if (!mounted) {
-      await k.dispose();
-      return;
+    if (_kameraIslemde) return;
+    _kameraIslemde = true;
+    try {
+      await _kameraKapat();
+      final k = CameraController(
+        d,
+        ResolutionPreset.high,
+        enableAudio: false,
+        imageFormatGroup: Platform.isAndroid ? ImageFormatGroup.nv21 : ImageFormatGroup.bgra8888,
+      );
+      await k.initialize();
+      if (!mounted) {
+        await k.dispose();
+        return;
+      }
+      _secili = d;
+      _kareSiniri.sifirla();
+      setState(() {
+        _kamera = k;
+        _kameraHata = null;
+        if (!_tamam) _ipucu = 'Yüzü çerçeveye getir';
+      });
+      await k.startImageStream((kare) => _kareGeldi(kare, d));
+    } catch (e) {
+      if (mounted) setState(() => _kameraHata = 'Kamera açılamadı: $e');
+    } finally {
+      _kameraIslemde = false;
     }
-    setState(() => _kamera = k);
-    await eski?.dispose();
+  }
+
+  Future<void> _kameraKapat() async {
+    final k = _kamera;
+    if (k == null) return;
+    _kamera = null;
+    try {
+      if (k.value.isStreamingImages) await k.stopImageStream();
+    } catch (_) {}
+    await k.dispose();
   }
 
   Future<void> _kameraDegistir() async {
-    final s = _kamera?.description;
-    if (s == null) return;
-    _mesgul = true;
-    try {
-      await _kameraAc(_kameralar.firstWhere((x) => x.lensDirection != s.lensDirection, orElse: () => s));
-    } finally {
-      _mesgul = false;
-    }
+    final s = _secili;
+    if (_kameralar.length < 2 || s == null) return;
+    final diger = _kameralar.firstWhere((x) => x.lensDirection != s.lensDirection, orElse: () => s);
+    if (diger != s) await _kameraAc(diger);
   }
 
   void _ipucuYaz(String m) {
     if (mounted && _ipucu != m) setState(() => _ipucu = m);
   }
 
-  /// Yüz çerçeveye oturup düz baktığı ilk karede vektörü alır; düğme yok.
-  Future<void> _otomatikCek() async {
-    if (_donguAcik) return;
-    _donguAcik = true;
-    _ipucuYaz('Yüzü çerçeveye getir');
-    while (mounted && _donguAcik && !_tamam) {
-      final k = _kamera;
-      if (k == null || _yuz == null || !k.value.isInitialized || _mesgul || k.value.isTakingPicture) {
-        await Future.delayed(const Duration(milliseconds: 300));
-        continue;
-      }
-      try {
-        final foto = await k.takePicture();
-        final YuzOkuma okuma;
-        try {
-          okuma = await _yuz!.oku(foto.path);
-        } finally {
-          unawaited(File(foto.path).delete().then((_) {}, onError: (_) {})); // fotoğraf hiçbir durumda kalmaz
-        }
-        if (!mounted || !_donguAcik) break;
-
-        final String? sorun;
-        if (okuma.genislik < _minGenislik) {
-          sorun = 'Biraz yaklaş';
-        } else if ((okuma.merkezX - 0.5).abs() > _maksKaymaX || (okuma.merkezY - 0.5).abs() > _maksKaymaY) {
-          sorun = 'Yüzü çerçevenin ortasına getir';
-        } else if (okuma.yaw.abs() > _maksYaw) {
-          sorun = 'Kameraya düz bakmalı';
-        } else if (okuma.gozAcik != null && okuma.gozAcik! < _minGozAcik) {
-          sorun = 'Gözler açık olmalı';
-        } else {
-          sorun = null;
-        }
-        if (sorun != null) {
-          _ipucuYaz(sorun);
-          await Future.delayed(const Duration(milliseconds: 150));
-          continue;
-        }
-        setState(() {
-          _vektorler.add(okuma.embedding);
-          _uyari = null;
-        });
-        if (!_tamam) {
-          _ipucuYaz('Hafifçe başını oynat… ${_vektorler.length}/$_hedefKare');
-          await Future.delayed(_kareArasi);
-        }
-      } on YuzBulunamadi {
+  Future<void> _kareGeldi(CameraImage kare, CameraDescription d) async {
+    if (_isleniyor || _tamam || _kameraIslemde || !mounted) return;
+    final yuz = _yuz;
+    if (yuz == null) return;
+    final simdi = DateTime.now();
+    if (!_kareSiniri.izinVer(simdi)) return;
+    _isleniyor = true;
+    try {
+      final s = await _tespit.isle(kare, d);
+      if (!mounted || s == null || _secili != d || _tamam) return;
+      if (s.yuzler.isEmpty) {
         _ipucuYaz('Yüzü çerçeveye getir');
-        await Future.delayed(const Duration(milliseconds: 250));
-      } catch (_) {
-        // Kamera değişirken vb. geçici hatalar: sessizce tekrar dene
-        await Future.delayed(const Duration(milliseconds: 500));
+        return;
       }
+      final yuzler = List.of(s.yuzler)
+        ..sort((a, b) => (b.boundingBox.width * b.boundingBox.height).compareTo(a.boundingBox.width * a.boundingBox.height));
+      final f = yuzler.first;
+      final r = f.boundingBox;
+      final gw = s.goruntuBoyutu.width, gh = s.goruntuBoyutu.height;
+      final genislik = r.width / gw;
+      final merkezX = r.center.dx / gw;
+      final merkezY = r.center.dy / gh;
+      final yaw = f.headEulerAngleY ?? 0;
+      final roll = yuzRollDerece(f);
+      final gozAcik = gozAcikligiDegerlendir(f.leftEyeOpenProbability, f.rightEyeOpenProbability);
+
+      // Konum, açı ve göz kontrolü modelden önce yapılır; reddedilen karede TFLite çalışmaz.
+      final String? sorun;
+      if (genislik < _minGenislik) {
+        sorun = 'Biraz yaklaş';
+      } else if ((merkezX - 0.5).abs() > _maksKaymaX || (merkezY - 0.5).abs() > _maksKaymaY) {
+        sorun = 'Yüzü çerçevenin ortasına getir';
+      } else if (yaw.abs() > _maksYaw) {
+        sorun = 'Kameraya düz bakmalı';
+      } else if (roll.abs() > _maksRoll) {
+        sorun = 'Başını dik tut';
+      } else if (gozAcik != null && gozAcik < _minGozAcik) {
+        sorun = 'Gözler açık olmalı';
+      } else {
+        sorun = null;
+      }
+      if (sorun != null) {
+        _ipucuYaz(sorun);
+        return;
+      }
+
+      if (_sonKabul != null && simdi.difference(_sonKabul!) < _kareArasi) return;
+
+      final g = yuzGirdisi(s.kare, r, yuz.girdiGenislik, yuz.girdiYukseklik, rollDerece: roll);
+      if (g == null) {
+        _ipucuYaz('Yüzü çerçeveye getir');
+        return;
+      }
+      final net = keskinlik(g, yuz.girdiGenislik, yuz.girdiYukseklik);
+      if (net < minKeskinlik) {
+        _ipucuYaz('Sabit tut, görüntü bulanık');
+        return;
+      }
+
+      final emb = yuz.vektorCikarTek(g);
+      if (!kayitVektorTutarliMi(emb, _vektorler)) {
+        _ipucuYaz('Yüz net okunamadı, sabit kal');
+        return;
+      }
+
+      _sonKabul = simdi;
+      setState(() {
+        _vektorler.add(emb);
+        _uyari = null;
+      });
+      if (!_tamam) {
+        _ipucuYaz('Hafifçe başını oynat… ${_vektorler.length}/$_hedefKare');
+      }
+    } catch (_) {
+      // Kamera geçişinde gelen geçici akış hatasını yoksay.
+    } finally {
+      _isleniyor = false;
     }
-    _donguAcik = false;
   }
 
   void _tekrar() {
     if (_vektorler.isEmpty) return;
+    _sonKabul = null;
     setState(() {
       _vektorler.clear();
       _uyari = null;
+      _ipucu = 'Yüzü çerçeveye getir';
     });
-    unawaited(_otomatikCek());
   }
 
   /// Bu yüz başka bir öğrenci olarak zaten kayıtlıysa sorar. Devam edilecekse true.
   Future<bool> _ayniYuzKontrol(String no) async {
-    // Telefondaki öğrencilerle karşılaştırılır (sunucu beklenmez).
     final hepsi = await YoklamaKuyrugu.instance.ogrenciler();
     if (!mounted) return false;
     final esik = AppScope.read(context).esik;
+    final adaylar = AdayVektor.hazirla([for (final o in hepsi) if (o.ogrenciNo != no) o]);
+    if (adaylar.isEmpty) return true;
+    final map = {for (final a in adaylar) a.ogrenci.ogrenciNo: a.ogrenci};
     (Ogrenci, double)? enIyi;
     for (final v in _vektorler) {
-      final m = FaceService.enYakin(v, hepsi, haricNo: no);
-      if (m != null && (enIyi == null || m.$2 > enIyi.$2)) enIyi = m;
+      final oy = oyVer(v, adaylar);
+      final o = oy.ogrenciNo == null ? null : map[oy.ogrenciNo];
+      if (o != null && (enIyi == null || oy.skor > enIyi.$2)) enIyi = (o, oy.skor);
     }
     if (enIyi == null || enIyi.$2 < esik) return true;
     final (o, skor) = enIyi;
@@ -223,10 +290,9 @@ class _OgrenciKayitScreenState extends State<OgrenciKayitScreen> {
       return;
     }
     if (!mounted) return;
-    final yuz = YuzVektoru(List.of(_vektorler));
+    final yuz = YuzVektoru(aykiriVektorleriEle(List.of(_vektorler)));
     try {
       final api = apiOf(context);
-      // Kayıt sunucu ister (öğrenci numarasını sunucu verir); sonra telefona da yazılır.
       final kaydedilen = _guncelleme
           ? await api.ogrenciGuncelle(widget.mevcut!.ogrenciNo, yuz: yuz)
           : await api.ogrenciKaydet(no, ad, yuz);

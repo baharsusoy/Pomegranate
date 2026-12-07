@@ -50,15 +50,10 @@ class GeziciScreen extends StatefulWidget {
 }
 
 class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver {
-  // Tanıma ayarları
-  static const _karedeEnFazlaTanima = 2; // bir karede en fazla kaç yüze model çalışır
-  static const _minYuzGenisligi = 56.0; // dik görüntüde piksel; daha küçüğü "yaklaş"
-  static const _maxYaw = 20.0; // derece; daha yana dönük yüz oy vermez (30°'den indirildi)
-
-  /// Saniyede en fazla kaç kare işlenir (yüz tespiti + tanıma). Telefon bir kareyi bitirir bitirmez
-  /// yenisine geçmesin, işlemci dinlensin: ısınmayı en çok bu azaltır. Önizleme yine akıcı kalır.
-  /// Kesinleşme yavaş gelirse 12–15'e çıkarılabilir.
-  static const _hedefKareSn = 10;
+  static const _karedeEnFazlaTanima = 3;
+  static const _minYuzGenisligi = 56.0;
+  static const _maxYaw = 20.0;
+  static const _hedefKareSn = 12;
 
   /// Onay sesi: çalar bu süre sonra durdurulup havuza geri verilir (onay.wav ≈ 1,41 sn).
   static const _sesSuresi = Duration(milliseconds: 1500);
@@ -85,7 +80,7 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
 
   List<Ogrenci> _ogrenciler = [];
   Map<String, Ogrenci> _ogrenciMap = {};
-  List<AdayVektor> _adaylar = [];
+  GaleriIndeksi _galeri = GaleriIndeksi(const []);
   String? _uyari;
 
   final IzTakipci _takipci = IzTakipci();
@@ -170,7 +165,7 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
       final (adaylar, _) = await _kuyruk.kioskAdaylari(widget.ders.dersId);
       _ogrenciler = adaylar;
       _ogrenciMap = {for (final o in adaylar) o.ogrenciNo: o};
-      _adaylar = AdayVektor.hazirla(adaylar, ogrenilen: await _kuyruk.ogrenilenler());
+      _galeri = GaleriIndeksi(AdayVektor.hazirla(adaylar, ogrenilen: await _kuyruk.ogrenilenler()));
       _sayi = (await _kuyruk.kayitlar(dersId: widget.ders.dersId, gun: DateTime.now())).length;
       // Bitirilmemiş ilk oturumdan başla (hepsi bittiyse sonuncu).
       _oturumSayilari = await _kuyruk.oturumSayilari(widget.ders.dersId, DateTime.now());
@@ -179,7 +174,7 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
       _isaretlenen = await _kuyruk.oturumdakiler(widget.ders.dersId, DateTime.now(), _oturum);
       if (_ogrenciler.isEmpty) {
         _uyari = 'Telefonda öğrenci yok · Ayarlar → Senkronize et';
-      } else if (_adaylar.isEmpty) {
+      } else if (_galeri.isEmpty) {
         _uyari = 'Yüzü kayıtlı öğrenci yok · yalnızca listeden seçilebilir';
       }
     } catch (e) {
@@ -259,6 +254,7 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
         debugPrint('Zoom ayarlanamadı: $e');
       }
       _secili = d;
+      _kareSiniri.sifirla();
       setState(() {
         _kamera = k;
         _kutular = const [];
@@ -338,10 +334,10 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
       if (!mounted || s == null || _secili != d) return; // kamera bu arada değiştiyse eski sonucu at
 
       _takipci.guncelle([
-        for (final f in s.yuzler) IzGirdisi(f.boundingBox, f.trackingId, f.headEulerAngleY ?? 0),
+        for (final f in s.yuzler) IzGirdisi(f.boundingBox, f.trackingId, f.headEulerAngleY ?? 0, roll: yuzRollDerece(f)),
       ]);
       final yuz = _yuz;
-      if (yuz != null && _adaylar.isNotEmpty) _tani(s.kare, yuz);
+      if (yuz != null && _galeri.isNotEmpty) _tani(s.kare, yuz);
       _takipci.tekillestir();
       _yeniKesinleriIsaretle();
 
@@ -376,9 +372,8 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
     final izler = <Iz>[];
     final girdiler = <Float32List>[];
     for (final iz in secilen) {
-      final g = yuzGirdisi(kare, iz.hamKutu, yuz.girdiGenislik, yuz.girdiYukseklik);
+      final g = yuzGirdisi(kare, iz.hamKutu, yuz.girdiGenislik, yuz.girdiYukseklik, rollDerece: iz.roll);
       if (g == null) continue;
-      // Bulanık kare oy vermez: model hiç çalışmaz (işlemci de rahatlar).
       final net = keskinlik(g, yuz.girdiGenislik, yuz.girdiYukseklik);
       _sonKeskinlik = net;
       if (net < minKeskinlik) {
@@ -394,9 +389,12 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
     final vektorler = yuz.vektorCikar(girdiler);
     for (var i = 0; i < izler.length; i++) {
       final iz = izler[i];
-      final oy = oyVer(vektorler[i], _adaylar);
+      final hamVektor = vektorler[i];
+      // Kilitli iz doğrulamasında anlık kare tek başına sorgulanır ki başka yüze geçiş hemen yakalansın.
+      final sorgu = iz.kilitli ? hamVektor : iz.havuzVektor(hamVektor);
+      final oy = _galeri.oyVer(sorgu);
       final onceKilitli = iz.kilitli;
-      iz.oyEkle(oy, ayar, _takipci.kare, vektor: vektorler[i]);
+      iz.oyEkle(oy, ayar, _takipci.kare, vektor: hamVektor);
       _sonOy = oy;
       final t = _teshis;
       if (t != null) {
@@ -568,12 +566,7 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
     final v = vektor;
     if (v != null) {
       unawaited(_kuyruk.ogrenilenEkle(o.ogrenciNo, v).then((_) {}, onError: (_) {}));
-      final i = _adaylar.indexWhere((a) => a.ogrenci.ogrenciNo == o!.ogrenciNo);
-      if (i >= 0) {
-        _adaylar[i].vektorler.add(v);
-      } else {
-        _adaylar.add(AdayVektor(o, [v]));
-      }
+      _galeri.ogrenilenEkle(o, v);
     }
     iz.elleOnayla(o.ogrenciNo);
     _teshis?.olay('elle', iz, o.ogrenciNo);
