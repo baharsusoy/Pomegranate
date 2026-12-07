@@ -77,6 +77,51 @@ class KareVeri {
   }
 }
 
+/// Netlik kontrolünün eşiği: [keskinlik] bunun altındaysa kare oy vermez (model çalışmaz).
+///
+/// TAHMİNİ DEĞER: telefon görüntüsüyle ölçülmedi. Hazır test görüntülerinde (yüz dahil), 56–250 px
+/// yüz boyutlarında net kareler 0,38–0,76, belirgin bulanık kareler (2–3 px Gauss) 0,10–0,18 verdi.
+/// 0,20 yalnızca belirgin bulanık kareleri eler. İyi kareler de eleniyorsa (teşhis kaydında net
+/// görünen karelerde değer düşükse) düşürülür.
+const double minKeskinlik = 0.20;
+
+/// Model girdisinin ([w]×[h], normalize RGB) netliği: parlaklığın 4×4 kutularla küçültülmüş
+/// halindeki Laplace varyansının, 8×8 kutularla küçültülmüş halindekine oranı.
+///
+/// Oran olduğu için ışığa/kontrasta ve yüz boyutuna pek bağlı değil; bulanıklık ince ayrıntıyı kaba
+/// ayrıntıdan çok sildiği için düşer. Düz (ayrıntısız) görüntüde 0; yalnızca en ince ölçekte
+/// ayrıntı varsa (kaba ölçek düz) çok net sayılır: 10.
+double keskinlik(Float32List girdi, int w, int h) {
+  double lapVar(int kutu) {
+    final gw = w ~/ kutu, gh = h ~/ kutu;
+    if (gw < 3 || gh < 3) return 0;
+    final s = Float64List(gw * gh);
+    for (var y = 0; y < gh * kutu; y++) {
+      for (var x = 0; x < gw * kutu; x++) {
+        final i = (y * w + x) * 3;
+        s[(y ~/ kutu) * gw + x ~/ kutu] += girdi[i] + girdi[i + 1] + girdi[i + 2];
+      }
+    }
+    var top = 0.0, kare = 0.0;
+    final n = (gw - 2) * (gh - 2);
+    for (var y = 1; y < gh - 1; y++) {
+      for (var x = 1; x < gw - 1; x++) {
+        final c = y * gw + x;
+        final l = s[c - 1] + s[c + 1] + s[c - gw] + s[c + gw] - 4 * s[c];
+        top += l;
+        kare += l * l;
+      }
+    }
+    // Kutu toplamı kullanıldı (ortalama değil): ölçek iki tarafta farklı, oranı düzelt.
+    final olcek = (kutu * kutu * 3) * (kutu * kutu * 3);
+    return (kare / n - (top / n) * (top / n)) / olcek;
+  }
+
+  final kaba = lapVar(8), ince = lapVar(4);
+  if (kaba <= 1e-12) return ince <= 1e-12 ? 0 : 10;
+  return ince / kaba;
+}
+
 /// Dik koordinattaki yüz kutusunu, kayıttaki gibi %20 paylı kare olarak kırpıp
 /// [w]×[h] model girdisine ([r,g,b,r,g,b,...], normalize) çevirir.
 /// Tam kare RGB'ye çevrilmez; yalnızca w×h nokta örneklenir.

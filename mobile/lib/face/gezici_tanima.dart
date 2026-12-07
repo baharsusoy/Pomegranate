@@ -80,6 +80,7 @@ class KararAyari {
     required this.dusuk,
     this.marj = 0.05,
     this.tutarliMarj = 0.08,
+    this.tutarliAltFark = 0.05,
     this.gerekliOy = 3,
     this.pencere = 5,
     this.tutarlilik = true,
@@ -97,9 +98,14 @@ class KararAyari {
   final double marj;
 
   /// Tutarlılık kuralı: skor [yuksek]'e ulaşmasa da (canlı video karesi kayıt fotoğrafından
-  /// düşük kalitede olduğu için sık olur) aynı öğrenci [dusuk] üstünde ve 2. adaydan en az bu kadar
+  /// düşük kalitede olduğu için sık olur) aynı öğrenci [tutarliAlt] üstünde ve 2. adaydan en az bu kadar
   /// önde, son oyların en az [gerekliOy]'unda çıkıyorsa ve başka öğrenci araya girmiyorsa → kesin.
   final double tutarliMarj;
+
+  /// Tutarlılık kuralında skorun alt sınırı: [yuksek] − bu (varsayılan eşikle 0,70 − 0,05 = 0,65).
+  /// Önceden [dusuk] (eşik − 0,12) idi; yanlış kişi yazılmasının olası kaynağıydı.
+  final double tutarliAltFark;
+  double get tutarliAlt => yuksek - tutarliAltFark;
 
   /// Son [pencere] oyun en az bu kadarı aynı öğrenciye güçlü oy olmalı → kesin.
   final int gerekliOy;
@@ -122,6 +128,7 @@ class KararAyari {
           dusuk: dusuk,
           marj: marj,
           tutarliMarj: tutarliMarj,
+          tutarliAltFark: tutarliAltFark,
           gerekliOy: kucukGerekliOy,
           pencere: pencere,
           tutarlilik: false,
@@ -154,7 +161,7 @@ class KararAyari {
   final tutarli = <String, int>{};
   for (final o in a.tutarlilik ? son : const <Oy>[]) {
     final no = o.ogrenciNo;
-    if (no != null && o.skor >= a.dusuk && o.fark >= a.tutarliMarj) tutarli[no] = (tutarli[no] ?? 0) + 1;
+    if (no != null && o.skor >= a.tutarliAlt && o.fark >= a.tutarliMarj) tutarli[no] = (tutarli[no] ?? 0) + 1;
   }
   if (tutarli.isNotEmpty) {
     final enIyi = tutarli.entries.reduce((x, y) => y.value > x.value ? y : x);
@@ -238,8 +245,13 @@ class Iz {
   int sonTarama = -1000;
 
   /// Bu izden çıkarılan son vektör ve oy: hoca onaylarsa öğrenme için saklanır; teşhiste gösterilir.
+  /// Yalnızca kalite kontrolünden (netlik, yana dönüklük) geçmiş karelerden gelir: kötü kare modele
+  /// hiç verilmez ([bulanikKare]), bu yüzden hoca onayında öğrenilen vektör de iyi kareden olur.
   List<double>? sonVektor;
   Oy? sonOy;
+
+  /// Son denenen karenin netliği ([keskinlik]); teşhis için.
+  double? sonKeskinlik;
 
   bool get canli => gorulmeyen == 0;
 
@@ -260,6 +272,13 @@ class Iz {
     ogrenciNo = no;
     skor = s;
     if (d == IzDurum.kesin) kilitli = true;
+  }
+
+  /// Kare bulanık olduğu için model çalıştırılmadı: oy yok, ama denendi sayılır (aynı iz her karede
+  /// yer kapmasın). Şüphe işareti durur; iz bir sonraki iyi karede doğrulanır.
+  void bulanikKare(int kare, double keskinlik) {
+    sonTarama = kare;
+    sonKeskinlik = keskinlik;
   }
 
   /// Kilitli izin doğrulama oyu: aynı öğrenci ve skor [KararAyari.dusuk] üstündeyse geçer;

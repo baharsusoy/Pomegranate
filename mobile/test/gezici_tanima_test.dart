@@ -56,7 +56,7 @@ void main() {
     });
 
     test('tutarlılık: skor eşiğin altında ama aynı kişi açık farkla 3 kez → kesin', () {
-      final oylar = [const Oy('1', 0.64, 0.40), const Oy('1', 0.62, 0.45), const Oy('1', 0.66, 0.41)];
+      final oylar = [const Oy('1', 0.67, 0.40), const Oy('1', 0.66, 0.45), const Oy('1', 0.68, 0.41)];
       final (d, no, _) = karar(oylar, a);
       expect(d, IzDurum.kesin);
       expect(no, '1');
@@ -64,8 +64,8 @@ void main() {
 
     test('tutarlılık: araya başka öğrenci iki kez girerse kesin değil', () {
       final oylar = [
-        const Oy('1', 0.64, 0.4), const Oy('2', 0.63, 0.4), const Oy('1', 0.62, 0.4),
-        const Oy('2', 0.64, 0.4), const Oy('1', 0.65, 0.4),
+        const Oy('1', 0.67, 0.4), const Oy('2', 0.66, 0.4), const Oy('1', 0.68, 0.4),
+        const Oy('2', 0.67, 0.4), const Oy('1', 0.66, 0.4),
       ];
       expect(karar(oylar, a).$1, IzDurum.tahmin);
     });
@@ -373,7 +373,7 @@ void main() {
     });
 
     test('küçük yüz: tutarlılık kuralı uygulanmaz, turuncu kalır', () {
-      final oylar = [for (var i = 0; i < 5; i++) const Oy('1', 0.64, 0.40)];
+      final oylar = [for (var i = 0; i < 5; i++) const Oy('1', 0.67, 0.40)];
       expect(karar(oylar, a).$1, IzDurum.kesin); // büyük yüzde tutarlılıkla kesin
       final (d, no, _) = karar(oylar, a.yuzIcin(60));
       expect(d, IzDurum.tahmin);
@@ -392,6 +392,40 @@ void main() {
       expect(kucuk.gorunen, IzDurum.tahmin);
       kucuk.oyEkle(const Oy('1', 0.8, 0.4), a, 3);
       expect(kucuk.kilitli, isTrue);
+    });
+  });
+
+  group('Sorun 4: tanıma doğruluğu', () {
+    test('4.6 tutarlılık alt sınırı eşik − 0,05 (0,70 → 0,65); dusuk aynı kalır', () {
+      final e = KararAyari.esiktan(0.70);
+      expect(e.tutarliAlt, closeTo(0.65, 1e-9));
+      expect(e.dusuk, closeTo(0.58, 1e-9));
+      expect(a.tutarliAlt, closeTo(0.65, 1e-9));
+      expect(a.yuzIcin(60).tutarliAlt, closeTo(0.65, 1e-9));
+    });
+
+    test('4.6 eski gevşek kural: 0,58–0,65 arası tutarlı oylar artık kesin yapmaz, turuncu kalır', () {
+      final oylar = [for (var i = 0; i < 5; i++) const Oy('1', 0.62, 0.40)];
+      final (d, no, _) = karar(oylar, a);
+      expect(d, IzDurum.tahmin);
+      expect(no, '1');
+    });
+
+    test('4.6 0,65 ve üstünde tutarlı oylar yine kesin', () {
+      final oylar = [for (var i = 0; i < 3; i++) const Oy('1', 0.65, 0.40)];
+      expect(karar(oylar, a).$1, IzDurum.kesin);
+    });
+
+    test('4.5 bulanık kare: oy eklenmez, denendi sayılır, şüphe durur', () {
+      final t = IzTakipci();
+      t.guncelle([IzGirdisi(const Rect.fromLTWH(0, 0, 100, 100), 1, 0)]);
+      final iz = t.izler.single..supheli = true;
+      iz.bulanikKare(t.kare, 0.1);
+      expect(iz.oylar, isEmpty);
+      expect(iz.sonTarama, t.kare);
+      expect(iz.sonKeskinlik, 0.1);
+      expect(iz.supheli, isTrue);
+      expect(t.taranacaklar(enFazla: 2, minGenislik: 56, maxYaw: 20, zamanMs: 0), isEmpty); // aralık
     });
   });
 

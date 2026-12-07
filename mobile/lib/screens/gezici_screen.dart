@@ -7,11 +7,14 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../api/api_client.dart';
 import '../face/akis_tespit.dart';
 import '../face/face_service.dart';
 import '../face/gezici_tanima.dart';
+import '../face/teshis_kaydi.dart';
 import '../face/yuz_girdisi.dart';
 import '../face/zaman_siniri.dart';
 import '../kuyruk.dart';
@@ -50,7 +53,7 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
   // Tanıma ayarları
   static const _karedeEnFazlaTanima = 2; // bir karede en fazla kaç yüze model çalışır
   static const _minYuzGenisligi = 56.0; // dik görüntüde piksel; daha küçüğü "yaklaş"
-  static const _maxYaw = 30.0; // derece; daha yana dönük yüz denenmez
+  static const _maxYaw = 20.0; // derece; daha yana dönük yüz oy vermez (30°'den indirildi)
 
   /// Saniyede en fazla kaç kare işlenir (yüz tespiti + tanıma). Telefon bir kareyi bitirir bitirmez
   /// yenisine geçmesin, işlemci dinlensin: ısınmayı en çok bu azaltır. Önizleme yine akıcı kalır.
@@ -121,6 +124,10 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
 
   // Teşhis
   Oy? _sonOy;
+  double? _sonKeskinlik;
+
+  /// Eşik ölçümü için teşhis kaydı (üç nokta menüsünden açılır; null = kapalı).
+  TeshisKaydi? _teshis;
   int _kareSayaci = 0;
   DateTime _sayacBaslangic = DateTime.now();
   double _fps = 0;
@@ -371,15 +378,58 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
     for (final iz in secilen) {
       final g = yuzGirdisi(kare, iz.hamKutu, yuz.girdiGenislik, yuz.girdiYukseklik);
       if (g == null) continue;
+      // Bulanık kare oy vermez: model hiç çalışmaz (işlemci de rahatlar).
+      final net = keskinlik(g, yuz.girdiGenislik, yuz.girdiYukseklik);
+      _sonKeskinlik = net;
+      if (net < minKeskinlik) {
+        iz.bulanikKare(_takipci.kare, net);
+        _teshis?.bulanik(iz, net);
+        continue;
+      }
+      iz.sonKeskinlik = net;
       izler.add(iz);
       girdiler.add(g);
     }
     if (girdiler.isEmpty) return;
     final vektorler = yuz.vektorCikar(girdiler);
     for (var i = 0; i < izler.length; i++) {
+      final iz = izler[i];
       final oy = oyVer(vektorler[i], _adaylar);
-      izler[i].oyEkle(oy, ayar, _takipci.kare, vektor: vektorler[i]);
+      final onceKilitli = iz.kilitli;
+      iz.oyEkle(oy, ayar, _takipci.kare, vektor: vektorler[i]);
       _sonOy = oy;
+      final t = _teshis;
+      if (t != null) {
+        t.oy(iz, oy, dogrulama: onceKilitli);
+        if (!onceKilitli && iz.kilitli) t.olay('kesin', iz, iz.ogrenciNo);
+        if (onceKilitli && !iz.kilitli) t.olay('kilit_acildi', iz, null);
+      }
+    }
+  }
+
+  void _teshisAcKapat() {
+    setState(() => _teshis = _teshis == null ? TeshisKaydi() : null);
+    bilgiGoster(context, _teshis == null ? 'Teşhis kaydı kapatıldı (kayıt silindi)' : 'Teşhis kaydı açık');
+  }
+
+  Future<void> _teshisPaylas() async {
+    final t = _teshis;
+    if (t == null || t.satirSayisi == 0) {
+      bilgiGoster(context, 'Teşhis kaydı boş · önce menüden açıp biraz tara');
+      return;
+    }
+    try {
+      final dir = await getTemporaryDirectory();
+      final z = DateTime.now().toIso8601String().substring(0, 19).replaceAll(RegExp(r'[^0-9T]'), '');
+      final kod = widget.ders.dersKodu.replaceAll(RegExp(r'[^A-Za-z0-9]+'), '');
+      final f = File('${dir.path}/teshis_${kod}_$z.csv');
+      await f.writeAsString(t.csv, flush: true);
+      await SharePlus.instance.share(ShareParams(
+        files: [XFile(f.path, mimeType: 'text/csv')],
+        subject: 'Pomegranate teşhis kaydı ${widget.ders.dersKodu}',
+      ));
+    } catch (e) {
+      if (mounted) hataGoster(context, 'Teşhis kaydı paylaşılamadı: $e');
     }
   }
 
@@ -523,6 +573,7 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
       }
     }
     iz.elleOnayla(o.ogrenciNo);
+    _teshis?.olay('elle', iz, o.ogrenciNo);
     _takipci.tekillestir();
     await _isaretle(o);
     if (mounted) setState(() => _kutular = _gorunumler());
@@ -626,7 +677,14 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
               _YuvarlakButon(icon: Icons.cameraswitch_outlined, etiket: 'Kamerayı değiştir', onTap: _kameraDegistir),
             ],
             const SizedBox(width: 10),
-            _DigerMenu(secili: AppScope.of(context).geziciCozunurluk, onSec: _cozunurlukSec),
+            _DigerMenu(
+              cozunurluk: AppScope.of(context).geziciCozunurluk,
+              onCozunurluk: _cozunurlukSec,
+              teshisAcik: _teshis != null,
+              teshisSatir: _teshis?.satirSayisi ?? 0,
+              onTeshisAcKapat: _teshisAcKapat,
+              onTeshisPaylas: _teshisPaylas,
+            ),
           ]),
         ),
         // Oturum seçici
@@ -679,7 +737,9 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
                     const SizedBox(height: 2),
                     Text(
                       'bugün $_sayi var · ${_fps.toStringAsFixed(1)} kare/sn · $_sonSureMs ms'
-                    '${_sonOy == null ? '' : ' · skor ${_sonOy!.skor.toStringAsFixed(2)} fark ${_sonOy!.fark.toStringAsFixed(2)}'}',
+                    '${_sonOy == null ? '' : ' · skor ${_sonOy!.skor.toStringAsFixed(2)} fark ${_sonOy!.fark.toStringAsFixed(2)}'}'
+                    '${_sonKeskinlik == null ? '' : ' · net ${_sonKeskinlik!.toStringAsFixed(2)}'}'
+                    '${_teshis == null ? '' : ' · kayıt ${_teshis!.satirSayisi}'}',
                       style: NarText.mono(10, color: NarColors.gulKurusu.withValues(alpha: 0.7)),
                     ),
                   ]),
@@ -854,25 +914,53 @@ class _YuvarlakButon extends StatelessWidget {
       );
 }
 
-/// Üst bardaki üç nokta menüsü: kamera çözünürlüğü (720p / 1080p).
+/// Üst bardaki üç nokta menüsü: kamera çözünürlüğü (720p / 1080p) ve teşhis kaydı.
 class _DigerMenu extends StatelessWidget {
-  const _DigerMenu({required this.secili, required this.onSec});
+  const _DigerMenu({
+    required this.cozunurluk,
+    required this.onCozunurluk,
+    required this.teshisAcik,
+    required this.teshisSatir,
+    required this.onTeshisAcKapat,
+    required this.onTeshisPaylas,
+  });
 
-  final GeziciCozunurluk secili;
-  final ValueChanged<GeziciCozunurluk> onSec;
+  final GeziciCozunurluk cozunurluk;
+  final ValueChanged<GeziciCozunurluk> onCozunurluk;
+  final bool teshisAcik;
+  final int teshisSatir;
+  final VoidCallback onTeshisAcKapat, onTeshisPaylas;
+
+  static const _teshisAcKapat = 'teshis', _teshisPaylas = 'paylas';
 
   @override
-  Widget build(BuildContext context) => PopupMenuButton<GeziciCozunurluk>(
+  Widget build(BuildContext context) => PopupMenuButton<Object>(
         tooltip: 'Diğer ayarlar',
-        onSelected: onSec,
+        onSelected: (v) => switch (v) {
+          GeziciCozunurluk c => onCozunurluk(c),
+          _teshisAcKapat => onTeshisAcKapat(),
+          _teshisPaylas => onTeshisPaylas(),
+          _ => null,
+        },
         itemBuilder: (_) => [
-          const PopupMenuItem<GeziciCozunurluk>(enabled: false, child: Text('Kamera çözünürlüğü')),
+          const PopupMenuItem<Object>(enabled: false, child: Text('Kamera çözünürlüğü')),
           for (final c in GeziciCozunurluk.values)
-            CheckedPopupMenuItem<GeziciCozunurluk>(
+            CheckedPopupMenuItem<Object>(
               value: c,
-              checked: c == secili,
+              checked: c == cozunurluk,
               child: Text(c == GeziciCozunurluk.p720 ? '${c.ad} (varsayılan)' : '${c.ad} (uzak, daha çok ısınır)'),
             ),
+          const PopupMenuDivider(),
+          CheckedPopupMenuItem<Object>(
+            value: _teshisAcKapat,
+            checked: teshisAcik,
+            child: const Text('Teşhis kaydı (eşik ölçümü)'),
+          ),
+          PopupMenuItem<Object>(
+            value: _teshisPaylas,
+            enabled: teshisAcik && teshisSatir > 0,
+            child: Text('Teşhis kaydını paylaş ($teshisSatir satır)'),
+          ),
         ],
         child: Container(
           width: 44,

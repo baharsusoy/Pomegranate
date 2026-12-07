@@ -29,11 +29,15 @@ class OgrenciKayitScreen extends StatefulWidget {
 
 class _OgrenciKayitScreenState extends State<OgrenciKayitScreen> {
   // "Çerçeveye oturdu" sayılması için sınırlar (fotoğrafa oranla).
-  static const _maksYaw = 12.0; // derece; daha fazlası "düz bakmıyor"
+  static const _maksYaw = 15.0; // derece; ±15°'lik doğal kafa hareketi kabul (daha fazlası "düz bakmıyor")
   static const _maksKaymaX = 0.18; // yüz merkezi ortadan en fazla bu kadar sapabilir
   static const _maksKaymaY = 0.22;
   static const _minGenislik = 0.22; // yüz, fotoğraf genişliğinin en az bu kadarı olmalı
-  static const _hedefKare = 3; // kaydedilecek düz kare sayısı
+  static const _hedefKare = 5; // kaydedilecek kare sayısı (yalnızca yeni kayıtlar; eskiler aynen çalışır)
+
+  /// Kabul edilen iki kare arasında en az bu kadar beklenir: kareler birbirinin aynısı olmasın,
+  /// arada kafa biraz oynasın.
+  static const _kareArasi = Duration(milliseconds: 350);
   static const _minGozAcik = 0.4; // gözler kapalı/yarı kapalı kareler alınmasın
 
   late final TextEditingController _ad = TextEditingController(text: widget.mevcut?.adSoyad ?? '');
@@ -158,8 +162,8 @@ class _OgrenciKayitScreenState extends State<OgrenciKayitScreen> {
           _uyari = null;
         });
         if (!_tamam) {
-          _ipucuYaz('Böyle kal… ${_vektorler.length}/$_hedefKare');
-          await Future.delayed(const Duration(milliseconds: 350));
+          _ipucuYaz('Hafifçe başını oynat… ${_vektorler.length}/$_hedefKare');
+          await Future.delayed(_kareArasi);
         }
       } on YuzBulunamadi {
         _ipucuYaz('Yüzü çerçeveye getir');
