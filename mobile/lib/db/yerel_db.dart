@@ -410,6 +410,14 @@ class YerelDb {
       await _db.insert('oturumlar', k.satir(), conflictAlgorithm: ConflictAlgorithm.ignore) != 0;
 
   /// O gün her oturumda kaç kişi var: {oturum: sayı}.
+  /// Öğrencinin o gün o dersteki bütün oturum kayıtlarını siler (hoca yoklama listesinden
+  /// silince). Silinen satır sayısını döner.
+  Future<int> oturumKayitlariniSil(int dersId, String ogrenciNo, String gun) => _db.delete(
+        'oturumlar',
+        where: 'ders_id = ? AND ogrenci_no = ? AND gun = ?',
+        whereArgs: [dersId, ogrenciNo, gun],
+      );
+
   Future<Map<int, int>> oturumSayilari(int dersId, String gun) async {
     final r = await _db.rawQuery(
       'SELECT oturum, COUNT(*) AS n FROM oturumlar WHERE ders_id = ? AND gun = ? GROUP BY oturum',

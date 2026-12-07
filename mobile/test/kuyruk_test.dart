@@ -172,6 +172,27 @@ void main() {
     expect(k.hepsi, isEmpty);
   });
 
+  test('yoklama listesinden silinen öğrenci o günün oturumlarından da çıkar, tekrar yazılabilir', () async {
+    await temizAc();
+    final veli = Ogrenci(ogrenciId: 8, ogrenciNo: '2202', adSoyad: 'Veli Can');
+    final dun = DateTime.now().subtract(const Duration(days: 1));
+    await k.oturumEkle(ders, ali, 1);
+    await k.oturumEkle(ders, ali, 2);
+    await k.oturumEkle(ders, veli, 1);
+    await k.oturumEkle(ders, ali, 1, zaman: dun); // dünkü oturum kaydı kalmalı
+    await k.ekle(ders, ali);
+    expect(await k.oturumSayilari(ders.dersId, DateTime.now()), {1: 2, 2: 1});
+
+    final kayit = (await k.kayitlar(dersId: ders.dersId, ogrenciNo: ali.ogrenciNo, gun: DateTime.now())).single;
+    await k.kayitSil(api, kayit); // telefondaki kayıt: sunucuya gitmez
+
+    expect(await k.oturumSayilari(ders.dersId, DateTime.now()), {1: 1}); // yalnızca Veli kaldı
+    expect(await k.oturumdakiler(ders.dersId, DateTime.now(), 1), {'2202'});
+    expect(await k.oturumdakiler(ders.dersId, dun, 1), {'2201'});
+    expect(await k.oturumEkle(ders, ali, 1), isTrue); // yeniden taranınca yazılır
+    expect(await k.ekle(ders, ali), isTrue);
+  });
+
   test('eski sürümün SharedPreferences kuyruğu SQLite\'a taşınır', () async {
     await temizAc({
       'kuyruk_v1': [

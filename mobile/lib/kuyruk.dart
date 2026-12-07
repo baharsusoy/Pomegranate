@@ -378,6 +378,8 @@ class YoklamaKuyrugu extends ChangeNotifier {
   }
 
   /// Listeden bir yoklama kaydını siler. Sunucudaki kayıtsa önce sunucudan silinir.
+  /// Öğrencinin o günkü oturum kayıtları (başta / ortada / sonda) da telefondan silinir: yoksa
+  /// oturum sayıları ve Excel onu VAR göstermeye devam eder, tekrar taranınca da yeniden yazılmaz.
   Future<void> kayitSil(ApiClient api, YoklamaKaydi k) async {
     if (k.yerel) {
       await db.yoklamaSil([k.yerelId!]);
@@ -385,6 +387,7 @@ class YoklamaKuyrugu extends ChangeNotifier {
       await api.yoklamaSil(k.yoklamaId);
       await db.gecmisKaydiSil(k.yoklamaId);
     }
+    await db.oturumKayitlariniSil(k.dersId, k.ogrenciNo, isoTarih(k.tarih));
     await _yenile();
   }
 
