@@ -342,6 +342,59 @@ void main() {
     });
   });
 
+  group('Sorun 5: uzaktan okuma', () {
+    test('zoom: 2× kameranın sınırına sabitlenir, 1× alt sınırın altına inmez', () {
+      expect(zoomSeviyesi(2, 1, 8), 2);
+      expect(zoomSeviyesi(2, 1, 1.6), 1.6);
+      expect(zoomSeviyesi(1, 1, 8), 1);
+      expect(zoomSeviyesi(1, 1.2, 8), 1.2);
+      expect(zoomSeviyesi(2, 1, 1), 1); // zoom yok
+      expect(zoomSeviyesi(2, 1, 0.5), 1); // hatalı max gelirse min'de kalır
+    });
+
+    test('küçük yüz ayarı: 72 pikselden dar yüzde 4 oy gerekir, tutarlılık kapalı; 72 ve üstü aynı', () {
+      expect(identical(a.yuzIcin(72), a), isTrue);
+      expect(identical(a.yuzIcin(150), a), isTrue);
+      final k = a.yuzIcin(60);
+      expect(k.gerekliOy, 4);
+      expect(k.tutarlilik, isFalse);
+      expect(k.yuksek, a.yuksek);
+      expect(k.dusuk, a.dusuk);
+      expect(k.pencere, 5);
+    });
+
+    test('küçük yüz: 3 güçlü oy kesin yapmaz, son 5 oyun 4\'ü yapar', () {
+      final k = a.yuzIcin(60);
+      final uc = [for (var i = 0; i < 3; i++) const Oy('1', 0.80, 0.40)];
+      expect(karar(uc, k).$1, IzDurum.tahmin);
+      expect(karar(uc, a).$1, IzDurum.kesin); // büyük yüzde eski davranış
+      final dort = [...uc, const Oy('2', 0.6, 0.5), const Oy('1', 0.8, 0.4)];
+      expect(karar(dort, k).$1, IzDurum.kesin);
+    });
+
+    test('küçük yüz: tutarlılık kuralı uygulanmaz, turuncu kalır', () {
+      final oylar = [for (var i = 0; i < 5; i++) const Oy('1', 0.64, 0.40)];
+      expect(karar(oylar, a).$1, IzDurum.kesin); // büyük yüzde tutarlılıkla kesin
+      final (d, no, _) = karar(oylar, a.yuzIcin(60));
+      expect(d, IzDurum.tahmin);
+      expect(no, '1');
+    });
+
+    test('Iz.oyEkle kuralı yüz genişliğine göre seçer', () {
+      Iz iz(double w) => Iz(1, Rect.fromLTWH(0, 0, w, w), null, 0);
+      final kucuk = iz(60), buyuk = iz(100);
+      for (var i = 0; i < 3; i++) {
+        kucuk.oyEkle(const Oy('1', 0.8, 0.4), a, i);
+        buyuk.oyEkle(const Oy('1', 0.8, 0.4), a, i);
+      }
+      expect(buyuk.kilitli, isTrue);
+      expect(kucuk.kilitli, isFalse);
+      expect(kucuk.gorunen, IzDurum.tahmin);
+      kucuk.oyEkle(const Oy('1', 0.8, 0.4), a, 3);
+      expect(kucuk.kilitli, isTrue);
+    });
+  });
+
   group('KareVeri', () {
     // 4×2 ham kare, Y = 10·x + y, renk nötr (UV = 128).
     KareVeri kare(int donus) {

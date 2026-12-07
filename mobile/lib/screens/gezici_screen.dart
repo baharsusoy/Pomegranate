@@ -61,6 +61,11 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
   bool _kameraIslemde = false;
   String? _hata;
 
+  /// Zoom: 2× seçili mi ve kameranın desteklediği aralık. 2× uzaktaki yüze daha çok piksel düşürür
+  /// (ön sıralar 1×, arka sıralar 2×). İşlem yükü değişmez, kare yine aynı çözünürlükte.
+  bool _ikiKat = false;
+  double _minZoom = 1, _maxZoom = 1;
+
   final AkisTespit _tespit = AkisTespit();
   FaceService? _yuz;
   late final ApiClient _api;
@@ -197,11 +202,15 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
   Future<void> _kameraAc(CameraDescription d) async {
     if (_kameraIslemde) return;
     _kameraIslemde = true;
+    final cozunurluk = switch (AppScope.read(context).geziciCozunurluk) {
+      GeziciCozunurluk.p720 => ResolutionPreset.high, // varsayılan
+      GeziciCozunurluk.p1080 => ResolutionPreset.veryHigh,
+    };
     try {
       await _kameraKapat();
       final k = CameraController(
         d,
-        ResolutionPreset.high, // uzaktaki küçük yüzler için 720p
+        cozunurluk,
         enableAudio: false,
         imageFormatGroup: Platform.isAndroid ? ImageFormatGroup.nv21 : ImageFormatGroup.bgra8888,
       );
@@ -209,6 +218,14 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
       if (!mounted) {
         await k.dispose();
         return;
+      }
+      try {
+        _minZoom = await k.getMinZoomLevel();
+        _maxZoom = await k.getMaxZoomLevel();
+        if (_ikiKat) await k.setZoomLevel(_zoomDegeri); // kamera yeniden açılınca seçili zoom korunur
+      } catch (e) {
+        _minZoom = _maxZoom = 1;
+        debugPrint('Zoom ayarlanamadı: $e');
       }
       _secili = d;
       setState(() {
@@ -243,6 +260,39 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
       _takipci.izler.clear();
       await _kameraAc(diger);
     }
+  }
+
+  /// Seçili zoom'un kameradaki gerçek değeri (2× desteklenmiyorsa en yüksek değer).
+  double get _zoomDegeri => zoomSeviyesi(_ikiKat ? 2 : 1, _minZoom, _maxZoom);
+
+  bool get _zoomVar => _maxZoom > _minZoom && _maxZoom > 1;
+
+  String get _zoomYazisi {
+    final z = _zoomDegeri;
+    return z == z.roundToDouble() ? '${z.toInt()}×' : '${z.toStringAsFixed(1)}×';
+  }
+
+  Future<void> _zoomDegistir() async {
+    final k = _kamera;
+    if (k == null || _kameraIslemde) return;
+    _ikiKat = !_ikiKat;
+    // Kutuların konumu ve boyutu bir anda değişir: eski izler yeni yüzlere bağlanmasın.
+    _takipci.izler.clear();
+    setState(() => _kutular = const []);
+    try {
+      await k.setZoomLevel(_zoomDegeri);
+    } catch (e) {
+      debugPrint('Zoom ayarlanamadı: $e');
+    }
+  }
+
+  Future<void> _cozunurlukSec(GeziciCozunurluk c) async {
+    final a = AppScope.read(context);
+    final d = _secili;
+    if (a.geziciCozunurluk == c || d == null) return;
+    a.geziciCozunurluk = c;
+    _takipci.izler.clear();
+    await _kameraAc(d);
   }
 
   // ---------------------------------------------------------------- kare işleme
@@ -538,10 +588,20 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
                 a.onaySesi = !a.onaySesi;
               },
             ),
+            if (_zoomVar) ...[
+              const SizedBox(width: 10),
+              _YuvarlakButon(
+                yazi: _zoomYazisi,
+                etiket: _ikiKat ? 'Yakınlaştırmayı kapat' : 'Yakınlaştır (arka sıralar)',
+                onTap: _zoomDegistir,
+              ),
+            ],
             if (_kameralar.length > 1) ...[
               const SizedBox(width: 10),
               _YuvarlakButon(icon: Icons.cameraswitch_outlined, etiket: 'Kamerayı değiştir', onTap: _kameraDegistir),
             ],
+            const SizedBox(width: 10),
+            _DigerMenu(secili: AppScope.of(context).geziciCozunurluk, onSec: _cozunurlukSec),
           ]),
         ),
         // Oturum seçici
@@ -734,9 +794,13 @@ class _OnaySayfasi extends StatelessWidget {
 }
 
 class _YuvarlakButon extends StatelessWidget {
-  const _YuvarlakButon({required this.icon, required this.etiket, required this.onTap});
+  const _YuvarlakButon({this.icon, this.yazi, required this.etiket, required this.onTap})
+      : assert(icon != null || yazi != null);
 
-  final IconData icon;
+  final IconData? icon;
+
+  /// İkon yerine kısa yazı (ör. zoom için "2×").
+  final String? yazi;
   final String etiket;
   final VoidCallback onTap;
 
@@ -750,8 +814,46 @@ class _YuvarlakButon extends StatelessWidget {
           child: InkWell(
             customBorder: const CircleBorder(),
             onTap: onTap,
-            child: SizedBox(width: 44, height: 44, child: Icon(icon, color: NarColors.acikPembe, size: 22)),
+            child: SizedBox(
+              width: 44,
+              height: 44,
+              child: Center(
+                child: yazi != null
+                    ? Text(yazi!,
+                        style: const TextStyle(color: NarColors.acikPembe, fontSize: 15, fontWeight: FontWeight.w700))
+                    : Icon(icon, color: NarColors.acikPembe, size: 22),
+              ),
+            ),
           ),
+        ),
+      );
+}
+
+/// Üst bardaki üç nokta menüsü: kamera çözünürlüğü (720p / 1080p).
+class _DigerMenu extends StatelessWidget {
+  const _DigerMenu({required this.secili, required this.onSec});
+
+  final GeziciCozunurluk secili;
+  final ValueChanged<GeziciCozunurluk> onSec;
+
+  @override
+  Widget build(BuildContext context) => PopupMenuButton<GeziciCozunurluk>(
+        tooltip: 'Diğer ayarlar',
+        onSelected: onSec,
+        itemBuilder: (_) => [
+          const PopupMenuItem<GeziciCozunurluk>(enabled: false, child: Text('Kamera çözünürlüğü')),
+          for (final c in GeziciCozunurluk.values)
+            CheckedPopupMenuItem<GeziciCozunurluk>(
+              value: c,
+              checked: c == secili,
+              child: Text(c == GeziciCozunurluk.p720 ? '${c.ad} (varsayılan)' : '${c.ad} (uzak, daha çok ısınır)'),
+            ),
+        ],
+        child: Container(
+          width: 44,
+          height: 44,
+          decoration: const BoxDecoration(color: Color(0x99140408), shape: BoxShape.circle),
+          child: const Icon(Icons.more_vert, color: NarColors.acikPembe, size: 22),
         ),
       );
 }

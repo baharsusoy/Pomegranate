@@ -82,6 +82,9 @@ class KararAyari {
     this.tutarliMarj = 0.08,
     this.gerekliOy = 3,
     this.pencere = 5,
+    this.tutarlilik = true,
+    this.kucukYuzSiniri = 72,
+    this.kucukGerekliOy = 4,
   });
 
   /// Ayarlar'daki eşik: bu ve üstü "güçlü" oy.
@@ -101,6 +104,30 @@ class KararAyari {
   /// Son [pencere] oyun en az bu kadarı aynı öğrenciye güçlü oy olmalı → kesin.
   final int gerekliOy;
   final int pencere;
+
+  /// Tutarlılık kuralı ([tutarliMarj]) uygulansın mı. Küçük yüzlerde kapalı.
+  final bool tutarlilik;
+
+  /// Bundan dar (piksel, dik görüntüde) yüzler "küçük" sayılır: hizalama olmadığı için yanlış
+  /// eşleşmeye daha açıklar. Kesinleşmek için [kucukGerekliOy] oy gerekir, tutarlılık kuralı yok;
+  /// emin olunamazsa kutu turuncu kalır, hoca onaylar.
+  final double kucukYuzSiniri;
+  final int kucukGerekliOy;
+
+  /// [genislik] pikselindeki yüz için geçerli ayar.
+  KararAyari yuzIcin(double genislik) => genislik >= kucukYuzSiniri
+      ? this
+      : KararAyari(
+          yuksek: yuksek,
+          dusuk: dusuk,
+          marj: marj,
+          tutarliMarj: tutarliMarj,
+          gerekliOy: kucukGerekliOy,
+          pencere: pencere,
+          tutarlilik: false,
+          kucukYuzSiniri: kucukYuzSiniri,
+          kucukGerekliOy: kucukGerekliOy,
+        );
 
   factory KararAyari.esiktan(double esik) => KararAyari(yuksek: esik, dusuk: esik - 0.12);
 }
@@ -125,7 +152,7 @@ class KararAyari {
 
   // Kesin (tutarlılık): aynı öğrenci açık farkla tekrar tekrar en üstte, başkası en fazla bir kez.
   final tutarli = <String, int>{};
-  for (final o in son) {
+  for (final o in a.tutarlilik ? son : const <Oy>[]) {
     final no = o.ogrenciNo;
     if (no != null && o.skor >= a.dusuk && o.fark >= a.tutarliMarj) tutarli[no] = (tutarli[no] ?? 0) + 1;
   }
@@ -151,6 +178,10 @@ class KararAyari {
   if (son.length >= 2) return (IzDurum.bilinmiyor, null, maks);
   return (IzDurum.taraniyor, null, maks);
 }
+
+/// Kamera zoom'u: [istenen] seviyeyi kameranın desteklediği aralığa sabitler
+/// (ör. 2× istendi ama kamera en fazla 1,6× destekliyorsa 1,6×).
+double zoomSeviyesi(double istenen, double min, double max) => istenen.clamp(min, math.max(min, max)).toDouble();
 
 /// Takipçiye verilen bir karedeki tek yüz.
 class IzGirdisi {
@@ -223,7 +254,8 @@ class Iz {
     }
     oylar.add(oy);
     if (oylar.length > 8) oylar.removeAt(0);
-    final (d, no, s) = karar(oylar, a);
+    // Uzaktaki (küçük) yüzlere daha sıkı kural: oyun eklendiği andaki yüz genişliğine göre.
+    final (d, no, s) = karar(oylar, a.yuzIcin(hamKutu.width));
     kararDurum = d;
     ogrenciNo = no;
     skor = s;

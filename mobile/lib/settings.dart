@@ -3,6 +3,16 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 enum TemaSecimi { hibrit, koyu, sistem }
 
+/// Gezici yoklamada kamera akışının çözünürlüğü. 1080p uzaktaki yüze daha çok piksel düşürür
+/// ama her kare ~2,25 kat büyük: telefon daha çok ısınır.
+enum GeziciCozunurluk {
+  p720('720p'),
+  p1080('1080p');
+
+  const GeziciCozunurluk(this.ad);
+  final String ad;
+}
+
 /// Telefonda saklanan ayarlar (backend'e gitmez).
 class AppSettings extends ChangeNotifier {
   AppSettings._(this._prefs);
@@ -11,6 +21,7 @@ class AppSettings extends ChangeNotifier {
   static const _kEsik = 'esik';
   static const _kTema = 'tema';
   static const _kOnaySesi = 'onaySesi';
+  static const _kGeziciCozunurluk = 'geziciCozunurluk';
 
   final SharedPreferences _prefs;
 
@@ -38,6 +49,16 @@ class AppSettings extends ChangeNotifier {
   bool get onaySesi => _prefs.getBool(_kOnaySesi) ?? true;
   set onaySesi(bool v) {
     _prefs.setBool(_kOnaySesi, v);
+    notifyListeners();
+  }
+
+  /// Gezici yoklama kamera çözünürlüğü. Varsayılan 720p.
+  GeziciCozunurluk get geziciCozunurluk => GeziciCozunurluk.values.firstWhere(
+        (c) => c.name == _prefs.getString(_kGeziciCozunurluk),
+        orElse: () => GeziciCozunurluk.p720,
+      );
+  set geziciCozunurluk(GeziciCozunurluk c) {
+    _prefs.setString(_kGeziciCozunurluk, c.name);
     notifyListeners();
   }
 
