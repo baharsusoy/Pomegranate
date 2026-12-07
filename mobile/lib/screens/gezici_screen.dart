@@ -544,10 +544,13 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
       bilgiGoster(context, '$ad · Oturum $_oturum · VAR');
       return;
     }
-    unawaited(_onaySor(hedef));
+    // Dokunulan anın vektörü: onay penceresi açıkken tarama sürer, iz bu arada başka yüze geçebilir
+    // ya da yüz değişebilir. Öğrenilecek vektör hocanın gördüğü yüzden olmalı.
+    unawaited(_onaySor(hedef, hedef.sonVektor));
   }
 
-  Future<void> _onaySor(Iz iz) async {
+  /// [vektor]: dokunulduğu andaki son (kalite kontrolünden geçmiş) vektör; onaylanırsa öğrenilir.
+  Future<void> _onaySor(Iz iz, List<double>? vektor) async {
     final aday = (iz.cakisma || iz.ogrenciNo == null) ? null : _ogrenciMap[iz.ogrenciNo];
     final secim = await showModalBottomSheet<String>(
       context: context,
@@ -562,7 +565,7 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
     }
     if (o == null || !mounted) return;
     // Öğren: bu yüzün canlı görüntü vektörü artık bu öğrenciye ait sayılır (yalnızca telefonda).
-    final v = iz.sonVektor;
+    final v = vektor;
     if (v != null) {
       unawaited(_kuyruk.ogrenilenEkle(o.ogrenciNo, v).then((_) {}, onError: (_) {}));
       final i = _adaylar.indexWhere((a) => a.ogrenci.ogrenciNo == o!.ogrenciNo);
