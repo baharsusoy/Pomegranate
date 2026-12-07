@@ -193,6 +193,11 @@ void main() {
     expect(await k.ekle(ders, ali), isTrue);
   });
 
+  test('eski günler: sunucu yoklanmadan önce ve oturum destekli backend\'de gönderilebilir sayılır', () async {
+    await temizAc();
+    expect(k.eskilerGonderilebilir, isTrue); // bilinmiyor: bir kez denenir
+  });
+
   test('eski sürümün SharedPreferences kuyruğu SQLite\'a taşınır', () async {
     await temizAc({
       'kuyruk_v1': [

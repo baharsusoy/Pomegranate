@@ -88,8 +88,8 @@ class _OgrenciDetayScreenState extends State<OgrenciDetayScreen> {
     }
     if (!mounted) return;
     try {
-      // Önce yoklamalar, sonra öğrenci (backend foreign key hatası vermesin diye).
-      final silinen = await apiOf(context).ogrenciSilTumuyle(o);
+      // Yeni backend tek istekte (numarayla) siler; eski backend'de önce yoklamalar, sonra öğrenci.
+      final silinen = await apiOf(context).ogrenciSilTumuyle(o) ?? n; // yeni backend sayı vermez
       await _kuyruk.ogrenciSilindi(o.ogrenciNo);
       if (!mounted) return;
       bilgiGoster(context, '${o.adSoyad} silindi${silinen > 0 ? ' ($silinen yoklama kaydıyla birlikte)' : ''}');

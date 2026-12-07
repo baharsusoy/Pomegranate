@@ -144,5 +144,32 @@ const _gunler = ['Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumar
 String ayKisa(DateTime d) => _aylar[d.month - 1];
 String tarihUzun(DateTime d) => '${d.day} ${_aylarUzun[d.month - 1]} ${d.year}, ${_gunler[d.weekday - 1]}';
 String tarihOrta(DateTime d) => '${d.day} ${_aylarUzun[d.month - 1]}';
+/// Yoklama oturumu (sunucu, oturum destekli backend). Bir derste aynı anda en fazla bir açık oturum olur.
+class OturumBilgi {
+  const OturumBilgi({required this.oturumId, required this.tarih, required this.acik});
+
+  final int oturumId;
+
+  /// yyyy-MM-dd (oturumun yoklama tarihi).
+  final String tarih;
+  final bool acik;
+
+  factory OturumBilgi.fromJson(Map<String, dynamic> j) => OturumBilgi(
+        oturumId: (j['oturumId'] as num).toInt(),
+        tarih: (j['tarih'] ?? '').toString(),
+        acik: j['durum'] == 'OPEN' || j['aktifMi'] == true,
+      );
+}
+
+/// Saat dilimi ofsetli ISO-8601 zaman: 2026-12-06T09:15:20+03:00 (sunucu çekim anını doğru okusun).
+String isoZamanOfsetli(DateTime d) {
+  final l = d.toLocal();
+  String iki(int n) => n.toString().padLeft(2, '0');
+  final o = l.timeZoneOffset;
+  final isaret = o.isNegative ? '-' : '+';
+  final dk = o.inMinutes.abs();
+  return '${isoTarih(l)}T${iki(l.hour)}:${iki(l.minute)}:${iki(l.second)}$isaret${iki(dk ~/ 60)}:${iki(dk % 60)}';
+}
+
 String isoTarih(DateTime d) =>
     '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';

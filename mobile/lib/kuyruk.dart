@@ -79,8 +79,16 @@ class YoklamaKuyrugu extends ChangeNotifier {
   /// Bu derste bugün alınmış, bekleyen yoklama sayısı (kiosk sayacı için).
   int bekleyenSayisi(int dersId) => _bekleyen.where((b) => b.bugun && b.dersId == dersId).length;
 
-  /// Şu anki sync yöntemiyle eski günlerin kayıtları gönderilebiliyor mu?
-  bool get eskilerGonderilebilir => yeniSyncEndpointleriVar;
+  /// Şu anki sync yöntemiyle eski günlerin kayıtları gönderilebiliyor mu? Oturum destekli backend'de
+  /// evet. Sunucu henüz yoklanmadıysa da evet sayılır (bir kez denenir; eski backend'se öğrenilir).
+  bool get eskilerGonderilebilir {
+    if (yeniSyncEndpointleriVar) return true;
+    final url = _sonUrl;
+    return url == null || OturumluSyncUzak.destekliyor(url) != false;
+  }
+
+  /// Son kullanılan sunucu adresi ([eskilerGonderilebilir] için).
+  String? _sonUrl;
 
   DateTime? get onbellekZamani => _sonCekim;
   DateTime? get sonSync => _sonSync;
@@ -161,6 +169,7 @@ class YoklamaKuyrugu extends ChangeNotifier {
 
   /// Bekleyenleri göndermeyi dener. (gönderilen, hâlâ gönderilebilir bekleyen) döner.
   Future<(int, int)> gonder(ApiClient api) async {
+    _sonUrl = api.baseUrl;
     final s = await _gonder(SyncUzak(api));
     return (s.kabul.length, _gonderilebilirSayisi);
   }
@@ -193,6 +202,7 @@ class YoklamaKuyrugu extends ChangeNotifier {
   /// 3. her dersin yoklama geçmişini ve kayıtlı öğrencilerini çeker (ekranlar telefondan okusun diye).
   /// Aynı anda ikinci kez çağrılırsa çalışan sync'in sonucunu bekler.
   Future<SyncRaporu> senkronize(ApiClient api, {SyncUzak? uzak}) {
+    _sonUrl = api.baseUrl;
     return _calisanSync ??= _senkronize(uzak ?? SyncUzak(api)).whenComplete(() => _calisanSync = null);
   }
 

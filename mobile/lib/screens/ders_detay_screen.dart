@@ -97,7 +97,7 @@ class _DersDetayScreenState extends State<DersDetayScreen> {
     }
     if (!mounted) return;
     try {
-      // Önce yoklamalar, sonra ders (backend foreign key hatası vermesin diye).
+      // Yeni backend tek istekte siler; eski backend reddederse önce yoklamalar, sonra ders.
       final n = await apiOf(context).dersSilTumuyle(widget.ders.dersId);
       await _kuyruk.dersSilindi(widget.ders.dersId);
       if (!mounted) return;
