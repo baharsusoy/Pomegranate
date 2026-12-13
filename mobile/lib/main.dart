@@ -136,7 +136,10 @@ class _AnaKabukState extends State<AnaKabuk> {
   @override
   void initState() {
     super.initState();
-    // Çevrimdışı alınmış yoklamalar, uygulama açıkken 20 sn'de bir gönderilmeye çalışılır.
+    // Ekranlar telefondaki veritabanından hemen açılır. Sunucuya ulaşılırsa arka planda bir kez
+    // sessizce senkronize edilir; ulaşılamazsa bir şey olmaz.
+    unawaited(YoklamaKuyrugu.instance.senkronize(ApiClient(AppScope.read(context).backendUrl)));
+    // Telefonda bekleyen yoklamalar, uygulama açıkken 20 sn'de bir gönderilmeye çalışılır.
     YoklamaKuyrugu.instance.otomatikBaslat(() => ApiClient(AppScope.read(context).backendUrl));
   }
 

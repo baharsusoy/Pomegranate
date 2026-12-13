@@ -36,13 +36,16 @@ class YuzBulunamadi implements Exception {
 ///   ML Kit ile yüz tespiti → kırp → 112×112 → MobileFaceNet (TFLite) → vektör.
 /// Model dosyası: assets/models/mobilefacenet.tflite (README'ye bak).
 class FaceService {
-  FaceService._(this._interpreter, this._detector, this._inH, this._inW, this._batch, this._dim);
+  FaceService._(this._interpreter, this._detector, this._inH, this._inW, this._batch, this._dim, this._cikisBatch);
 
   static const modelYolu = 'assets/models/mobilefacenet.tflite';
 
   final Interpreter _interpreter;
   final FaceDetector _detector;
   final int _inH, _inW, _batch, _dim;
+
+  /// Çıkış tensörünün ilk boyutu. Girişle aynıysa batch'teki her eleman ayrı bir yüzdür.
+  final int _cikisBatch;
 
   static FaceService? _instance;
 
@@ -58,7 +61,7 @@ class FaceService {
         enableClassification: true, // göz açıklığı: canlılık kontrolü için
       ),
     );
-    _instance = FaceService._(interpreter, detector, inShape[1], inShape[2], inShape[0], outShape.last);
+    _instance = FaceService._(interpreter, detector, inShape[1], inShape[2], inShape[0], outShape.last, outShape.first);
     return _instance!;
   }
 
@@ -96,18 +99,40 @@ class FaceService {
     );
   }
 
+  /// Model girdisinin boyutu (genelde 112×112).
+  int get girdiGenislik => _inW;
+  int get girdiYukseklik => _inH;
+
+  /// Hazır (kırpılmış, normalize, [r,g,b,r,g,b,...]) yüz girdilerinden L2-normalize vektörler çıkarır.
+  /// Gezici tarama kullanır. Model iki yüzü aynı anda alabiliyorsa ikişer ikişer çalıştırır.
+  List<List<double>> vektorCikar(List<Float32List> girdiler) {
+    final ayriAyri = _batch > 1 && _cikisBatch == _batch;
+    final adim = ayriAyri ? _batch : 1;
+    final sonuc = <List<double>>[];
+    for (var i = 0; i < girdiler.length; i += adim) {
+      // Batch dolmuyorsa (ya da model batch'i tek yüz için kullanıyorsa) aynı girdi tekrarlanır.
+      final input = List.generate(_batch, (j) => _ucBoyutlu(girdiler[ayriAyri ? math.min(i + j, girdiler.length - 1) : i]));
+      final output = List.generate(_cikisBatch, (_) => List<double>.filled(_dim, 0));
+      _interpreter.run(input, output);
+      for (var j = 0; j < adim && i + j < girdiler.length; j++) {
+        sonuc.add(normalize(output[j]));
+      }
+    }
+    return sonuc;
+  }
+
+  List<List<List<double>>> _ucBoyutlu(Float32List g) => List.generate(
+        _inH,
+        (y) => List.generate(_inW, (x) {
+          final k = (y * _inW + x) * 3;
+          return [g[k], g[k + 1], g[k + 2]];
+        }),
+      );
+
   static double? _gozAcik(Face f) {
     final l = f.leftEyeOpenProbability, r = f.rightEyeOpenProbability;
     if (l == null || r == null) return null;
     return math.min(l, r);
-  }
-
-  /// Sadece göz durumuna bakar (vektör çıkarmaz, hızlıdır). Canlılık adımı için.
-  Future<double?> gozAcikligi(String dosyaYolu) async {
-    final faces = await _detector.processImage(InputImage.fromFilePath(dosyaYolu));
-    if (faces.isEmpty) throw YuzBulunamadi();
-    faces.sort((a, b) => (b.boundingBox.width * b.boundingBox.height).compareTo(a.boundingBox.width * a.boundingBox.height));
-    return _gozAcik(faces.first);
   }
 
   /// En yakın öğrenciyi ve benzerliği döner (eşik uygulamadan). Aynı yüz kontrolü için.
@@ -148,24 +173,6 @@ class FaceService {
     return s; // ikisi de normalize
   }
 
-  /// En yakın öğrenciyi bulur. Eşiğin altındaysa null.
-  static (Ogrenci, double)? eslestir(List<double> emb, List<Ogrenci> ogrenciler, double esik) {
-    Ogrenci? enIyi;
-    var skor = -1.0;
-    for (final o in ogrenciler) {
-      final v = o.vektor;
-      if (v == null) continue;
-      for (final e in v.vektorler) {
-        final s = kosinus(emb, e);
-        if (s > skor) {
-          skor = s;
-          enIyi = o;
-        }
-      }
-    }
-    if (enIyi == null || skor < esik) return null;
-    return (enIyi, skor);
-  }
 }
 
 /// Yalnızca ilkel değerleri yakalayan closure ile ayrı isolate'te çalıştırır.

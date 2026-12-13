@@ -5,6 +5,7 @@ import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 
 import '../face/face_service.dart';
+import '../kuyruk.dart';
 import '../models/models.dart';
 import '../settings.dart';
 import '../theme/app_theme.dart';
@@ -28,11 +29,15 @@ class OgrenciKayitScreen extends StatefulWidget {
 
 class _OgrenciKayitScreenState extends State<OgrenciKayitScreen> {
   // "Çerçeveye oturdu" sayılması için sınırlar (fotoğrafa oranla).
-  static const _maksYaw = 12.0; // derece; daha fazlası "düz bakmıyor"
+  static const _maksYaw = 15.0; // derece; ±15°'lik doğal kafa hareketi kabul (daha fazlası "düz bakmıyor")
   static const _maksKaymaX = 0.18; // yüz merkezi ortadan en fazla bu kadar sapabilir
   static const _maksKaymaY = 0.22;
   static const _minGenislik = 0.22; // yüz, fotoğraf genişliğinin en az bu kadarı olmalı
-  static const _hedefKare = 3; // kaydedilecek düz kare sayısı
+  static const _hedefKare = 5; // kaydedilecek kare sayısı (yalnızca yeni kayıtlar; eskiler aynen çalışır)
+
+  /// Kabul edilen iki kare arasında en az bu kadar beklenir: kareler birbirinin aynısı olmasın,
+  /// arada kafa biraz oynasın.
+  static const _kareArasi = Duration(milliseconds: 350);
   static const _minGozAcik = 0.4; // gözler kapalı/yarı kapalı kareler alınmasın
 
   late final TextEditingController _ad = TextEditingController(text: widget.mevcut?.adSoyad ?? '');
@@ -157,8 +162,8 @@ class _OgrenciKayitScreenState extends State<OgrenciKayitScreen> {
           _uyari = null;
         });
         if (!_tamam) {
-          _ipucuYaz('Böyle kal… ${_vektorler.length}/$_hedefKare');
-          await Future.delayed(const Duration(milliseconds: 350));
+          _ipucuYaz('Hafifçe başını oynat… ${_vektorler.length}/$_hedefKare');
+          await Future.delayed(_kareArasi);
         }
       } on YuzBulunamadi {
         _ipucuYaz('Yüzü çerçeveye getir');
@@ -182,12 +187,8 @@ class _OgrenciKayitScreenState extends State<OgrenciKayitScreen> {
 
   /// Bu yüz başka bir öğrenci olarak zaten kayıtlıysa sorar. Devam edilecekse true.
   Future<bool> _ayniYuzKontrol(String no) async {
-    final List<Ogrenci> hepsi;
-    try {
-      hepsi = await apiOf(context).ogrenciler();
-    } catch (_) {
-      return true; // kontrol yapılamadı; kaydı engellemeyelim, sunucu hatası kayıtta zaten görünür
-    }
+    // Telefondaki öğrencilerle karşılaştırılır (sunucu beklenmez).
+    final hepsi = await YoklamaKuyrugu.instance.ogrenciler();
     if (!mounted) return false;
     final esik = AppScope.read(context).esik;
     (Ogrenci, double)? enIyi;
@@ -225,11 +226,11 @@ class _OgrenciKayitScreenState extends State<OgrenciKayitScreen> {
     final yuz = YuzVektoru(List.of(_vektorler));
     try {
       final api = apiOf(context);
-      if (_guncelleme) {
-        await api.ogrenciGuncelle(widget.mevcut!.ogrenciNo, yuz: yuz);
-      } else {
-        await api.ogrenciKaydet(no, ad, yuz);
-      }
+      // Kayıt sunucu ister (öğrenci numarasını sunucu verir); sonra telefona da yazılır.
+      final kaydedilen = _guncelleme
+          ? await api.ogrenciGuncelle(widget.mevcut!.ogrenciNo, yuz: yuz)
+          : await api.ogrenciKaydet(no, ad, yuz);
+      await YoklamaKuyrugu.instance.ogrenciKaydedildi(kaydedilen);
       if (!mounted) return;
       bilgiGoster(context, _guncelleme ? 'Yüz verisi güncellendi: $ad' : 'Sisteme kaydedildi: $ad');
       Navigator.pop(context, true);

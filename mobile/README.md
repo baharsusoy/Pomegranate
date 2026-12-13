@@ -37,24 +37,40 @@ lib/
   main.dart                 Tema (Hibrit varsayılan) + 3 sekmeli kabuk
   theme/app_theme.dart      NarColors: hibrit & koyu paletleri, yazı tipleri
   settings.dart             Backend adresi, eşik, tema (shared_preferences)
-  api/api_client.dart       14 endpoint'in hepsi (/api/...)
+  api/api_client.dart       14 endpoint'in hepsi (/api/...) + sync taslağı
+  db/yerel_db.dart          Telefondaki SQLite: dersler, öğrenciler, yoklamalar, meta
+  sync/sync_uzak.dart       Sync'in sunucu tarafı (şimdiki endpoint'ler / toplu sync)
+  kuyruk.dart               Tek tuş sync + çevrimdışı yoklama kuyruğu
   models/models.dart        Ders, Ogrenci, YoklamaKaydi, YuzVektoru
   face/face_service.dart    ML Kit yüz tespiti → kırpma → MobileFaceNet → kosinüs eşleştirme
   widgets/nar_widgets.dart  Bordo başlık bloğu, alt menü, rozet, avatar…
   screens/                  7 ekran + öğrenci seçici
 ```
 
-## Ekran ↔ endpoint
+## Ekran ↔ veri
 
-| Ekran | Endpoint |
-|---|---|
-| Dersler | `GET/POST /courses`, ders başına `GET /attendance/{dersId}` (bugünkü sayı) |
-| Ders detayı | `GET /attendance/{id}`, `/attendance/{id}/date?tarih=`, `/attendance/course/{id}/all`, `DELETE /attendance/{yoklamaId}`, `DELETE /courses/{id}` |
-| Kiosk | `GET /students` (vektörler), `POST /attendance/scan` |
-| Öğrenciler | `GET /students` (arama ve filtre telefonda yapılır) |
-| Öğrenci kaydı | `POST /students/enroll`, yeniden tanıtmada `PUT /students/{no}` |
-| Öğrenci detayı | `GET /students/{no}`, `GET /attendance/student/{no}`, `PUT`, `DELETE /students/{ogrenciId}` |
-| Ayarlar | `/actuator/health` (yoksa `GET /courses`) |
+Bütün ekranlar **yalnızca telefondaki SQLite'tan okur**; sunucu kapalıyken de uygulama açılır.
+Sunucu sadece sync'te ve sunucunun numara vermesi gereken işlemlerde kullanılır.
+
+| Ekran | Okuma (telefondan) | Sunucu gerektiren işlem |
+|---|---|---|
+| Dersler | dersler, bugünkü katılım | ders ekleme (`POST /courses`) |
+| Ders detayı | bugün / tarih / tüm geçmiş, gelmeyenler | sunucudaki kaydı silme, ders silme |
+| Kayıtlı öğrenciler (ders detayı → 👥) | derse kayıtlı öğrenciler | ekleme / çıkarma (`/courses/{id}/students`) |
+| Kiosk | derse kayıtlı öğrenciler + yüz vektörleri, bugünkü sayı | yok: yoklama telefona yazılır, arka planda gönderilir |
+| Öğrenciler | öğrenci listesi | yok |
+| Öğrenci kaydı | aynı yüz kontrolü | kayıt / yeniden tanıtma |
+| Öğrenci detayı | öğrenci, yoklama geçmişi | ad düzenleme, silme |
+| Devam raporu | dersin geçmişi + öğrenciler | yok |
+
+Sync (`Ayarlar → Senkronize et`, açılışta arka planda bir kez, listeyi aşağı çekince):
+`GET /courses` + `GET /students` → bekleyen yoklamalar ders başına tek `POST /attendance/bulk_scan`
+(ardından `GET /attendance/{id}` ile doğrulama) → her ders için `GET /attendance/course/{id}/all`
+ve `GET /courses/{id}/students`. Sunucuda `bulk_scan` yoksa tek tek `POST /attendance/scan`'e dönülür.
+
+**Derse kayıt:** Derse öğrenci atanınca kiosk yalnızca o öğrencilerle eşleştirir (kayıtsız biri
+tanınmaz, yanlış eşleşme azalır) ve ders detayında "Gelmeyenler" listesi çıkar. Derse kimse
+atanmamışsa kiosk tüm öğrencilerle eşleştirmeye devam eder.
 
 ## Yüz verisi formatı
 
@@ -83,10 +99,34 @@ gönderir.
   gelmeyenleri %0 olarak gösterir.
 - **Canlılık kontrolü (Ayarlar'dan açılır):** Tanınan öğrenciden gözlerini kısaca kapatıp
   açması istenir; ekrandaki bir fotoğraf bu adımı geçemez.
-- **Çevrimdışı kiosk:** Sunucuya ulaşılamazsa öğrenci vektörleri telefondaki önbellekten
-  okunur, yoklamalar telefonda kuyruğa alınır ve bağlantı gelince (20 sn'de bir denenir)
-  gönderilir. Backend tarihi isteğin geldiği güne yazdığı için kuyruk yalnızca **aynı gün**
-  gönderilir; günü geçenler Ayarlar'da gösterilir.
+- **Önce telefon (SQLite) + tek tuş sync:** Dersler, öğrenciler (yüz vektörleriyle), yoklama
+  geçmişi ve telefonda alınan yoklamalar telefondaki SQLite veritabanında (`pomegranate.db`,
+  `sqflite`) durur ve bütün ekranlar oradan okur. İlk kurulumda sunucu açıkken **bir kez**
+  senkronize etmek gerekir; sonra uygulama sunucusuz açılır. Kiosk yoklamayı anında telefona
+  yazar, gönderilmemiş kayıtlar listelerde "Bekliyor" rozetiyle görünür. Uygulama açıkken
+  bekleyenler 20 sn'de bir de denenir.
+  Her yoklamanın telefonda üretilmiş bir UUID'si var; sunucu aynı kaydı iki kez alırsa çift
+  kayıt açmamalı.
+
+## Sync: backend'e toplu endpoint gelince
+
+Sync'in sunucu tarafı `lib/sync/sync_uzak.dart` içindeki `SyncUzak` arayüzünün arkasında:
+
+- **Şimdi (`MevcutEndpointSyncUzak`):** `GET /courses` + `GET /students` ile çeker,
+  `POST /attendance/bulk_scan` ile ders başına toplu gönderir. `bulk_scan` hangi kaydı
+  atladığını söylemediği için gönderimden sonra bugünkü liste çekilip doğrulanır. Backend
+  yoklamayı isteğin geldiği güne yazdığı için **sadece bugünün** kayıtları gönderilir;
+  önceki günlerinkiler telefonda bekler.
+- **Endpoint'ler gelince (`TopluSyncUzak`):** `GET /api/sync/pull` ve `POST /api/sync/push`.
+
+Değişecek iki yer:
+
+1. `lib/api/api_client.dart` → `syncCek()` ve `syncGonder()`: URL ve JSON alan adlarını
+   gerçek endpoint'e göre düzelt (şu anki biçim bir varsayım, yorumlarda yazıyor).
+2. `lib/sync/sync_uzak.dart` → `const bool yeniSyncEndpointleriVar = true;`
+
+Ekranlara, kuyruğa ve veritabanına dokunmak gerekmez. Bekleyen eski günlerin kayıtları da
+o zaman kendi tarihleriyle gider.
 
 ## Bilinen sınırlar
 
@@ -94,8 +134,8 @@ gönderir.
   sağlam ama yavaş bir yöntem. Gerekirse sonra kamera akışına (image stream) geçilebilir.
 - Ders/öğrenci silme, önce yoklamaları tek tek sildiği için çok kayıtlı derslerde birkaç
   saniye sürebilir.
-- Kuyruktaki yoklamaların tarihi sunucuya ulaştığı gün olarak yazılır (backend saat/tarih
-  almıyor); bu yüzden kuyruk sadece aynı gün gönderilir.
+- Toplu sync endpoint'i gelene kadar önceki günlerden kalan yoklamalar gönderilemez
+  (backend tarih almıyor); telefonda bekler, kaybolmaz.
 - KVKK rıza kutusu yalnızca uygulamada var. Backend rızayı saklamıyor.
 - Yazı tipleri (`google_fonts`) ilk açılışta internetten indirilir. İnternetsiz ortamda
   sistem fontu kullanılır.
