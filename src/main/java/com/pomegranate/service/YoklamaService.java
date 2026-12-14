@@ -9,6 +9,7 @@ import com.pomegranate.exception.CakismaException;
 import com.pomegranate.exception.GecersizIstekException;
 import com.pomegranate.exception.KayitBulunamadiException;
 import com.pomegranate.repository.*;
+import com.pomegranate.security.AktifKullanici;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -35,26 +36,33 @@ public class YoklamaService {
     private final YoklamaRepository yoklamaRepository;
     private final DersOgrenciRepository dersOgrenciRepository;
     private final YoklamaOturumuRepository yoklamaOturumuRepository;
+    private final HocaRepository hocaRepository;
+    private final YetkiServisi yetkiServisi;
 
     public YoklamaService(OgrenciRepository ogrenciRepository,
                           DersRepository dersRepository,
                           YoklamaRepository yoklamaRepository,
                           DersOgrenciRepository dersOgrenciRepository,
-                          YoklamaOturumuRepository yoklamaOturumuRepository) {
+                          YoklamaOturumuRepository yoklamaOturumuRepository,
+                          HocaRepository hocaRepository,
+                          YetkiServisi yetkiServisi) {
         this.ogrenciRepository = ogrenciRepository;
         this.dersRepository = dersRepository;
         this.yoklamaRepository = yoklamaRepository;
         this.dersOgrenciRepository = dersOgrenciRepository;
         this.yoklamaOturumuRepository = yoklamaOturumuRepository;
+        this.hocaRepository = hocaRepository;
+        this.yetkiServisi = yetkiServisi;
     }
 
     public record CsvRaporSonucu(String dosyaAdi, byte[] icerik) {
     }
 
-    // ==================== DERS İŞLEMLERİ ====================
+    // ==================== DERS İŞLEMLERİ (YETKİ VE SAHİPLİK KORUMALI) ====================
 
     @Transactional
-    public Ders dersEkle(String dersKodu, String dersAdi) {
+    public Map<String, Object> dersEkle(String dersKodu, String dersAdi, Integer opsiyonelHocaId, boolean sahipsizBirak) {
+        AktifKullanici ak = yetkiServisi.aktifKullanici();
         String temizKod = zorunluTemizle(dersKodu, "dersKodu");
         String temizAd = zorunluTemizle(dersAdi, "dersAdi");
 
@@ -62,29 +70,81 @@ public class YoklamaService {
             throw new CakismaException("Bu ders koduna ait bir ders zaten var: " + temizKod);
         }
 
+        Hoca atanacakHoca;
+        if (ak.isAdmin()) {
+            if (sahipsizBirak) {
+                atanacakHoca = null;
+            } else if (opsiyonelHocaId != null) {
+                atanacakHoca = hocaRepository.findById(opsiyonelHocaId)
+                        .orElseThrow(() -> new KayitBulunamadiException("Atanacak öğretmen bulunamadı (ID: " + opsiyonelHocaId + ")"));
+            } else {
+                atanacakHoca = hocaRepository.findById(ak.hocaId())
+                        .orElseThrow(() -> new KayitBulunamadiException("Öğretmen hesabı bulunamadı."));
+            }
+        } else {
+            atanacakHoca = hocaRepository.findById(ak.hocaId())
+                    .orElseThrow(() -> new KayitBulunamadiException("Öğretmen hesabı bulunamadı."));
+        }
+
         Ders yeniDers = new Ders();
         yeniDers.setDersKodu(temizKod);
         yeniDers.setDersAdi(temizAd);
-        return dersRepository.save(yeniDers);
+        yeniDers.setHoca(atanacakHoca);
+        Ders kaydedilen = dersRepository.save(yeniDers);
+
+        return dersMapOlustur(kaydedilen, atanacakHoca);
     }
 
-    public List<Ders> tumDersleriGetir() {
-        return dersRepository.findAll();
+    /**
+     * HOCA yalnızca kendi derslerini (hoca_id = token.hocaId) görür;
+     * ADMIN tüm dersleri (sahipli ve sahipsiz) hocaId ve hocaAdSoyad bilgisiyle görür.
+     */
+    public List<Map<String, Object>> tumDersleriYetkiyeGoreGetir() {
+        AktifKullanici ak = yetkiServisi.aktifKullanici();
+        List<Ders> dersler = ak.isAdmin()
+                ? dersRepository.findAllWithHocaOrderByDersIdAsc()
+                : dersRepository.findByHocaIdWithHocaOrderByDersIdAsc(ak.hocaId());
+
+        List<Map<String, Object>> sonuc = new ArrayList<>(dersler.size());
+        for (Ders d : dersler) {
+            sonuc.add(dersMapOlustur(d, d.getHoca()));
+        }
+        return sonuc;
     }
 
-    public Ders dersGetirVeyaHata(Integer dersId) {
+    /**
+     * Giriş yapmış öğretmenin boşta (hoca_id IS NULL) bir dersi atomik olarak üzerine almasını sağlar.
+     */
+    @Transactional
+    public Map<String, Object> dersSahiplen(Integer dersId) {
         if (dersId == null) {
             throw new GecersizIstekException("'dersId' boş olamaz.");
         }
-        return dersRepository.findById(dersId)
+        AktifKullanici ak = yetkiServisi.aktifKullanici();
+
+        if (!dersRepository.existsById(dersId)) {
+            throw new KayitBulunamadiException("Ders bulunamadı (ID: " + dersId + ")");
+        }
+
+        int etkilenen = dersRepository.dersiSahiplenAtomik(dersId, ak.hocaId());
+        if (etkilenen == 0) {
+            throw new CakismaException("Bu ders zaten bir öğretmene atanmış.");
+        }
+
+        Ders guncel = dersRepository.findByIdWithHoca(dersId)
                 .orElseThrow(() -> new KayitBulunamadiException("Ders bulunamadı (ID: " + dersId + ")"));
+
+        Map<String, Object> yanit = new LinkedHashMap<>();
+        yanit.put("status", "success");
+        yanit.put("message", "Ders başarıyla üzerinize alındı: " + guncel.getDersKodu());
+        yanit.put("data", dersMapOlustur(guncel, guncel.getHoca()));
+        return yanit;
     }
 
     @Transactional
     public Map<String, Object> dersSil(Integer dersId) {
-        Ders ders = dersGetirVeyaHata(dersId);
+        Ders ders = yetkiServisi.dersErisimKontrol(dersId);
 
-        // Ağır yüz vektörlerini yüklemeden tek SQL sorgularıyla alt kayıtları temizle
         int silinenYoklama = yoklamaRepository.deleteByDersId(dersId);
         int silinenOturum = yoklamaOturumuRepository.deleteByDersId(dersId);
         int silinenDersOgrenci = dersOgrenciRepository.deleteByDersId(dersId);
@@ -99,10 +159,11 @@ public class YoklamaService {
         return sonuc;
     }
 
-    // ==================== ÖĞRENCİ İŞLEMLERİ ====================
+    // ==================== ÖĞRENCİ HAVUZU İŞLEMLERİ ====================
 
     @Transactional
     public Ogrenci ogrenciKaydet(String ogrenciNo, String adSoyad, String yuzVeri) {
+        yetkiServisi.aktifKullanici();
         String temizNo = zorunluTemizle(ogrenciNo, "ogrenciNo");
         String temizAd = zorunluTemizle(adSoyad, "adSoyad");
 
@@ -119,13 +180,12 @@ public class YoklamaService {
     }
 
     public List<Ogrenci> tumOgrencileriGetir() {
+        yetkiServisi.aktifKullanici();
         return ogrenciRepository.findAll();
     }
 
-    /**
-     * Yüz vektörü (ogrenci_yuz_veri) sütununu veritabanından OKUMADAN hızlı liste döner.
-     */
     public List<Map<String, Object>> tumOgrencileriHafifGetir() {
+        yetkiServisi.aktifKullanici();
         List<OgrenciHafifDto> ogrenciler = ogrenciRepository.findAllHafif();
         List<Map<String, Object>> hafifListe = new ArrayList<>(ogrenciler.size());
         for (OgrenciHafifDto o : ogrenciler) {
@@ -135,6 +195,7 @@ public class YoklamaService {
     }
 
     public Ogrenci ogrenciGetirByNo(String ogrenciNo) {
+        yetkiServisi.aktifKullanici();
         String temizNo = zorunluTemizle(ogrenciNo, "ogrenciNo");
         return ogrenciRepository.findByOgrenciNo(temizNo)
                 .orElseThrow(() -> new KayitBulunamadiException("Öğrenci bulunamadı: " + temizNo));
@@ -152,8 +213,12 @@ public class YoklamaService {
         return ogrenciRepository.save(ogrenci);
     }
 
+    /**
+     * Öğrenci silme ortak havuzu etkilediği için yalnızca ADMIN yetkisine açıktır (HOCA -> 403).
+     */
     @Transactional
     public void ogrenciSil(Integer ogrenciId) {
+        yetkiServisi.adminZorunlu();
         if (ogrenciId == null || !ogrenciRepository.existsById(ogrenciId)) {
             throw new KayitBulunamadiException("Silinecek öğrenci bulunamadı (ID: " + ogrenciId + ")");
         }
@@ -164,6 +229,7 @@ public class YoklamaService {
 
     @Transactional
     public void ogrenciSilByNo(String ogrenciNo) {
+        yetkiServisi.adminZorunlu();
         String temizNo = zorunluTemizle(ogrenciNo, "ogrenciNo");
         OgrenciHafifDto ogr = ogrenciRepository.findHafifByOgrenciNo(temizNo)
                 .orElseThrow(() -> new KayitBulunamadiException("Silinecek öğrenci bulunamadı: " + temizNo));
@@ -174,7 +240,7 @@ public class YoklamaService {
 
     @Transactional
     public Map<String, Object> derseOgrenciKaydet(Integer dersId, String ogrenciNo) {
-        Ders ders = dersGetirVeyaHata(dersId);
+        Ders ders = yetkiServisi.dersErisimKontrol(dersId);
         String temizNo = zorunluTemizle(ogrenciNo, "ogrenciNo");
 
         OgrenciHafifDto ogrHafif = ogrenciRepository.findHafifByOgrenciNo(temizNo)
@@ -205,7 +271,7 @@ public class YoklamaService {
 
     @Transactional
     public Map<String, Object> derseTopluOgrenciKaydet(Integer dersId, List<String> ogrenciNoListesi, boolean tumOgrenciler) {
-        Ders ders = dersGetirVeyaHata(dersId);
+        Ders ders = yetkiServisi.dersErisimKontrol(dersId);
 
         List<OgrenciHafifDto> hedefOgrenciler;
         List<String> istekSirasi;
@@ -281,13 +347,9 @@ public class YoklamaService {
         return yanit;
     }
 
-    /**
-     * Dersten yalnızca ders_ogrenci bağlantısını siler; öğrencinin geçmiş oturumlardaki
-     * yoklama kayıtları korunur (geçmiş raporlar bozulmaz).
-     */
     @Transactional
     public void derstenOgrenciCikar(Integer dersId, String ogrenciNo) {
-        dersGetirVeyaHata(dersId);
+        yetkiServisi.dersErisimKontrol(dersId);
         String temizNo = zorunluTemizle(ogrenciNo, "ogrenciNo");
 
         OgrenciHafifDto ogr = ogrenciRepository.findHafifByOgrenciNo(temizNo)
@@ -300,7 +362,7 @@ public class YoklamaService {
     }
 
     public List<Map<String, Object>> derseKayitliOgrencileriGetir(Integer dersId) {
-        dersGetirVeyaHata(dersId);
+        yetkiServisi.dersErisimKontrol(dersId);
         List<KayitliOgrenciDto> kayitlar = dersOgrenciRepository.findKayitliOgrencilerHafif(dersId);
         List<Map<String, Object>> ogrenciListesi = new ArrayList<>(kayitlar.size());
         for (KayitliOgrenciDto k : kayitlar) {
@@ -318,7 +380,7 @@ public class YoklamaService {
     }
 
     public List<Map<String, Object>> derseKayitsizOgrencileriGetir(Integer dersId) {
-        dersGetirVeyaHata(dersId);
+        yetkiServisi.dersErisimKontrol(dersId);
         List<OgrenciHafifDto> kayitsizlar = dersOgrenciRepository.findDerseKayitsizOgrencilerHafif(dersId);
         List<Map<String, Object>> sonuc = new ArrayList<>(kayitsizlar.size());
         for (OgrenciHafifDto o : kayitsizlar) {
@@ -328,7 +390,7 @@ public class YoklamaService {
     }
 
     public List<Ogrenci> derseKayitliOgrencileriYuzVerisiyleGetir(Integer dersId, boolean bossaTumOgrenciler) {
-        dersGetirVeyaHata(dersId);
+        yetkiServisi.dersErisimKontrol(dersId);
         long kayitliSayisi = dersOgrenciRepository.countByDers_DersId(dersId);
         if (kayitliSayisi > 0) {
             return dersOgrenciRepository.findKayitliOgrencilerYuzVerisiyle(dersId);
@@ -339,18 +401,31 @@ public class YoklamaService {
         return List.of();
     }
 
-    public List<Ders> ogrencininDersleriniGetir(String ogrenciNo) {
+    /**
+     * Öğrencinin kayıtlı olduğu dersleri döner (HOCA için yalnızca kendi dersleri, ADMIN için tümü).
+     */
+    public List<Map<String, Object>> ogrencininDersleriniGetir(String ogrenciNo) {
+        AktifKullanici ak = yetkiServisi.aktifKullanici();
         String temizNo = zorunluTemizle(ogrenciNo, "ogrenciNo");
         OgrenciHafifDto ogr = ogrenciRepository.findHafifByOgrenciNo(temizNo)
                 .orElseThrow(() -> new KayitBulunamadiException("Öğrenci bulunamadı: " + temizNo));
-        return dersOgrenciRepository.findDerslerByOgrenciId(ogr.ogrenciId());
+
+        List<Ders> dersler = ak.isAdmin()
+                ? dersOgrenciRepository.findDerslerByOgrenciId(ogr.ogrenciId())
+                : dersOgrenciRepository.findDerslerByOgrenciIdAndHocaId(ogr.ogrenciId(), ak.hocaId());
+
+        List<Map<String, Object>> sonuc = new ArrayList<>(dersler.size());
+        for (Ders d : dersler) {
+            sonuc.add(dersMapOlustur(d, d.getHoca()));
+        }
+        return sonuc;
     }
 
     // ==================== OTURUM (SESSION) İŞLEMLERİ ====================
 
     @Transactional
     public Map<String, Object> oturumAc(Integer dersId, LocalDate tarih, String baslik, String aciklama) {
-        Ders ders = dersGetirVeyaHata(dersId);
+        Ders ders = yetkiServisi.dersErisimKontrol(dersId);
 
         Optional<YoklamaOturumu> mevcutAcik = yoklamaOturumuRepository.findByDersIdAndDurum(dersId, OturumDurumu.OPEN);
         if (mevcutAcik.isPresent()) {
@@ -378,7 +453,7 @@ public class YoklamaService {
     }
 
     public List<Map<String, Object>> dersinOturumlariniGetir(Integer dersId) {
-        dersGetirVeyaHata(dersId);
+        yetkiServisi.dersErisimKontrol(dersId);
         List<YoklamaOturumu> oturumlar = yoklamaOturumuRepository.findByDersIdDesc(dersId);
         long toplamKayitli = dersOgrenciRepository.countByDers_DersId(dersId);
 
@@ -396,7 +471,7 @@ public class YoklamaService {
     }
 
     public Map<String, Object> oturumDetayGetir(Integer oturumId) {
-        YoklamaOturumu oturum = oturumGetirVeyaHata(oturumId);
+        YoklamaOturumu oturum = yetkiServisi.oturumErisimKontrol(oturumId);
         long katilan = yoklamaRepository.countByOturum_OturumId(oturumId);
         long toplamKayitli = dersOgrenciRepository.countByDers_DersId(oturum.getDers().getDersId());
         return oturumMapOlustur(oturum, katilan, toplamKayitli);
@@ -404,7 +479,7 @@ public class YoklamaService {
 
     @Transactional
     public Map<String, Object> oturumKapat(Integer oturumId) {
-        YoklamaOturumu oturum = oturumGetirVeyaHata(oturumId);
+        YoklamaOturumu oturum = yetkiServisi.oturumErisimKontrol(oturumId);
         if (oturum.getDurum() == OturumDurumu.OPEN) {
             oturum.setDurum(OturumDurumu.CLOSED);
             oturum.setKapanisZamani(OffsetDateTime.now(ISTANBUL_ZONE));
@@ -417,7 +492,7 @@ public class YoklamaService {
 
     @Transactional
     public Map<String, Object> oturumYenidenAc(Integer oturumId) {
-        YoklamaOturumu oturum = oturumGetirVeyaHata(oturumId);
+        YoklamaOturumu oturum = yetkiServisi.oturumErisimKontrol(oturumId);
         Integer dersId = oturum.getDers().getDersId();
 
         if (yoklamaOturumuRepository.existsByDers_DersIdAndDurumAndOturumIdNot(dersId, OturumDurumu.OPEN, oturumId)) {
@@ -438,7 +513,7 @@ public class YoklamaService {
 
     @Transactional
     public Map<String, Object> oturumSil(Integer oturumId) {
-        YoklamaOturumu oturum = oturumGetirVeyaHata(oturumId);
+        YoklamaOturumu oturum = yetkiServisi.oturumErisimKontrol(oturumId);
         int silinenYoklama = yoklamaRepository.deleteByOturumId(oturumId);
         yoklamaOturumuRepository.deleteByOturumIdDirect(oturumId);
 
@@ -452,22 +527,16 @@ public class YoklamaService {
         return sonuc;
     }
 
-    // ==================== YOKLAMA İŞLEMLERİ (OTURUM + GERİYE UYUMLULUK) ====================
+    // ==================== YOKLAMA İŞLEMLERİ (OTURUM + SAHİPLİK KORUMALI) ====================
 
-    /**
-     * Belirli bir oturuma tekli yoklama ekler.
-     * - Oturum CLOSED ise yalnızca istemciZamani gönderilmişse ve kapanis_zamani + 3 dk toleransından önceyse kabul eder.
-     * - Derse en az 1 öğrenci kayıtlıysa katı kayıt kontrolü uygular; 0 kayıt varsa herkese izin verir.
-     */
     @Transactional
     public Map<String, Object> oturumaYoklamaAl(Integer oturumId,
                                                 String ogrenciNo,
                                                 OffsetDateTime istemciZamani,
                                                 String kaynak) {
-        YoklamaOturumu oturum = oturumGetirVeyaHata(oturumId);
+        YoklamaOturumu oturum = yetkiServisi.oturumErisimKontrol(oturumId);
         String temizNo = zorunluTemizle(ogrenciNo, "ogrenciNo");
 
-        // 1. Oturum açık/kapalı + çevrimdışı zaman kontrolü
         if (oturum.getDurum() == OturumDurumu.CLOSED) {
             if (istemciZamani == null) {
                 throw new CakismaException("Bu yoklama oturumu kapatılmış. Zaman bilgisi olmadan kapalı oturuma yoklama eklenemez.");
@@ -478,11 +547,9 @@ public class YoklamaService {
             }
         }
 
-        // 2. Öğrenci kontrolü (ağır yüz verisi okunmadan)
         OgrenciHafifDto ogrenci = ogrenciRepository.findHafifByOgrenciNo(temizNo)
                 .orElseThrow(() -> new KayitBulunamadiException("Öğrenci bulunamadı: " + temizNo));
 
-        // 3. Derse kayıt kontrolü: derse >= 1 öğrenci kayıtlıysa katı kontrol, 0 ise serbest
         Integer dersId = oturum.getDers().getDersId();
         long dersKayitliSayisi = dersOgrenciRepository.countByDers_DersId(dersId);
         if (dersKayitliSayisi > 0
@@ -490,7 +557,6 @@ public class YoklamaService {
             throw new CakismaException("Öğrenci bu derse kayıtlı değil: " + temizNo);
         }
 
-        // 4. Aynı oturumda mükerrer kayıt kontrolü
         if (yoklamaRepository.existsByOturum_OturumIdAndOgrenci_OgrenciId(oturumId, ogrenci.ogrenciId())) {
             Map<String, Object> ignored = new LinkedHashMap<>();
             ignored.put("status", "ignored");
@@ -524,13 +590,9 @@ public class YoklamaService {
         return basarili;
     }
 
-    /**
-     * Belirli bir oturuma toplu yoklama (SQLite bulk_scan) işler.
-     * İdempotent çalışır: tek bir hatalı/kayıtsız numara tüm listeyi bozmaz, öğrenci bazında sonuç döner.
-     */
     @Transactional
     public Map<String, Object> oturumaTopluYoklamaAl(Integer oturumId, List<TopluYoklamaKalemi> kalemler) {
-        YoklamaOturumu oturum = oturumGetirVeyaHata(oturumId);
+        YoklamaOturumu oturum = yetkiServisi.oturumErisimKontrol(oturumId);
         Integer dersId = oturum.getDers().getDersId();
 
         if (kalemler == null || kalemler.isEmpty()) {
@@ -668,9 +730,6 @@ public class YoklamaService {
         return yanit;
     }
 
-    /**
-     * Geriye uyumlu tekli yoklama: dersin açık oturumu varsa onu kullanır, yoksa bugün için otomatik oturum açar.
-     */
     @Transactional
     public Map<String, Object> dersIcinYoklamaAlDetayli(Integer dersId, String ogrenciNo, OffsetDateTime istemciZamani) {
         YoklamaOturumu oturum = acikOturumGetirVeyaOtomatikAc(dersId);
@@ -678,33 +737,15 @@ public class YoklamaService {
     }
 
     @Transactional
-    public String yoklamaAl(Integer dersId, String ogrenciNo) {
-        Map<String, Object> sonuc = dersIcinYoklamaAlDetayli(dersId, ogrenciNo, null);
-        return "ignored".equals(sonuc.get("status")) ? "IGNORED" : "SUCCESS";
-    }
-
-    /**
-     * Geriye uyumlu toplu yoklama: dersin açık oturumu varsa onu kullanır, yoksa bugün için otomatik oturum açar.
-     */
-    @Transactional
     public Map<String, Object> dersIcinTopluYoklamaAlDetayli(Integer dersId, List<TopluYoklamaKalemi> kalemler) {
         YoklamaOturumu oturum = acikOturumGetirVeyaOtomatikAc(dersId);
         return oturumaTopluYoklamaAl(oturum.getOturumId(), kalemler);
     }
 
-    @Transactional
-    public int topluYoklamaAl(Integer dersId, List<String> ogrenciNoListesi) {
-        List<TopluYoklamaKalemi> kalemler = ogrenciNoListesi == null
-                ? List.of()
-                : ogrenciNoListesi.stream().map(no -> new TopluYoklamaKalemi(no, null)).toList();
-        Map<String, Object> sonuc = dersIcinTopluYoklamaAlDetayli(dersId, kalemler);
-        return (Integer) sonuc.get("eklenenSayisi");
-    }
-
     // ==================== LİSTELEME VE SİLME ====================
 
     public List<Map<String, Object>> oturumYoklamasiniFormatliGetir(Integer oturumId) {
-        oturumGetirVeyaHata(oturumId);
+        yetkiServisi.oturumErisimKontrol(oturumId);
         return formatYoklamaSatirlari(yoklamaRepository.findSatirlarByOturumId(oturumId));
     }
 
@@ -713,45 +754,41 @@ public class YoklamaService {
     }
 
     public List<Map<String, Object>> tariheGoreYoklamaFormatliGetir(Integer dersId, LocalDate tarih) {
-        dersGetirVeyaHata(dersId);
+        yetkiServisi.dersErisimKontrol(dersId);
         LocalDate hedefTarih = (tarih != null) ? tarih : LocalDate.now(ISTANBUL_ZONE);
         return formatYoklamaSatirlari(yoklamaRepository.findSatirlarByDersIdAndTarih(dersId, hedefTarih));
     }
 
     public List<Map<String, Object>> dersinTumYoklamalariniFormatliGetir(Integer dersId) {
-        dersGetirVeyaHata(dersId);
+        yetkiServisi.dersErisimKontrol(dersId);
         return formatYoklamaSatirlari(yoklamaRepository.findSatirlarByDersId(dersId));
     }
 
+    /**
+     * Öğrencinin yoklama geçmişini döner: HOCA için yalnızca kendi derslerindeki kayıtlar, ADMIN için tümü.
+     */
     public List<Map<String, Object>> ogrencininYoklamaGecmisiniFormatliGetir(String ogrenciNo) {
+        AktifKullanici ak = yetkiServisi.aktifKullanici();
         String temizNo = zorunluTemizle(ogrenciNo, "ogrenciNo");
         OgrenciHafifDto ogr = ogrenciRepository.findHafifByOgrenciNo(temizNo)
                 .orElseThrow(() -> new KayitBulunamadiException("Öğrenci bulunamadı: " + temizNo));
-        return formatYoklamaSatirlari(yoklamaRepository.findSatirlarByOgrenciId(ogr.ogrenciId()));
+
+        List<YoklamaSatirDto> satirlar = ak.isAdmin()
+                ? yoklamaRepository.findSatirlarByOgrenciId(ogr.ogrenciId())
+                : yoklamaRepository.findSatirlarByOgrenciIdAndHocaId(ogr.ogrenciId(), ak.hocaId());
+        return formatYoklamaSatirlari(satirlar);
     }
 
-    /**
-     * Kapalı oturumlardaki kayıtlar dahil (hocanın hata düzeltmesi için) tekil yoklama kaydını siler.
-     */
     @Transactional
     public void yoklamaSil(Integer yoklamaId) {
-        if (yoklamaId == null) {
-            throw new GecersizIstekException("'yoklamaId' boş olamaz.");
-        }
-        int silinen = yoklamaRepository.deleteByYoklamaIdDirect(yoklamaId);
-        if (silinen == 0) {
-            throw new KayitBulunamadiException("Yoklama kaydı bulunamadı (ID: " + yoklamaId + ")");
-        }
+        yetkiServisi.yoklamaKaydiErisimKontrol(yoklamaId);
+        yoklamaRepository.deleteByYoklamaIdDirect(yoklamaId);
     }
 
     // ==================== RAPORLAR, İSTATİSTİKLER VE CSV ====================
 
-    /**
-     * Oturum bazlı Gelenler / Gelmeyenler raporu.
-     * Dersten sonradan çıkarılmış öğrencilerin bu oturumdaki geçmiş yoklamaları "gelenler" listesinde korunur.
-     */
     public Map<String, Object> oturumDurumRaporuGetir(Integer oturumId) {
-        YoklamaOturumu oturum = oturumGetirVeyaHata(oturumId);
+        YoklamaOturumu oturum = yetkiServisi.oturumErisimKontrol(oturumId);
         Ders ders = oturum.getDers();
 
         List<KayitliOgrenciDto> kayitliListesi = dersOgrenciRepository.findKayitliOgrencilerHafif(ders.getDersId());
@@ -821,12 +858,8 @@ public class YoklamaService {
         return rapor;
     }
 
-    /**
-     * Tarih bazlı Gelenler / Gelmeyenler raporu (geriye uyumlu GET /api/attendance/{dersId}/status).
-     * O günkü tüm oturumları değerlendirir; dersten çıkarılan öğrencilerin o günkü eski kayıtlarını korur.
-     */
     public Map<String, Object> yoklamaDurumRaporuGetir(Integer dersId, LocalDate tarih) {
-        Ders ders = dersGetirVeyaHata(dersId);
+        Ders ders = yetkiServisi.dersErisimKontrol(dersId);
         LocalDate sorguTarihi = (tarih != null) ? tarih : LocalDate.now(ISTANBUL_ZONE);
 
         List<KayitliOgrenciDto> kayitliListesi = dersOgrenciRepository.findKayitliOgrencilerHafif(dersId);
@@ -902,11 +935,8 @@ public class YoklamaService {
         return rapor;
     }
 
-    /**
-     * Ders genel istatistikleri (oturum bazlı katılım ve öğrenci bazlı devam yüzdesi).
-     */
     public Map<String, Object> dersIstatistikleriGetir(Integer dersId) {
-        Ders ders = dersGetirVeyaHata(dersId);
+        Ders ders = yetkiServisi.dersErisimKontrol(dersId);
         List<YoklamaOturumu> oturumlar = yoklamaOturumuRepository.findByDersIdAsc(dersId);
         List<KayitliOgrenciDto> kayitliListesi = dersOgrenciRepository.findKayitliOgrencilerHafif(dersId);
         List<YoklamaSatirDto> tumYoklamalar = yoklamaRepository.findSatirlarByDersId(dersId);
@@ -961,7 +991,6 @@ public class YoklamaService {
             ogrenciIstatistikleri.add(s);
         }
 
-        // En düşük devam en üstte (mobil rapor ekranıyla aynı sıralama)
         ogrenciIstatistikleri.sort(Comparator
                 .comparingInt((Map<String, Object> m) -> (Integer) m.get("katildigiOturumSayisi"))
                 .thenComparing(m -> (String) m.get("adSoyad")));
@@ -987,11 +1016,8 @@ public class YoklamaService {
         return sonuc;
     }
 
-    /**
-     * Türkçe Excel ile doğrudan uyumlu (UTF-8 BOM + ';' ayırıcı) oturum bazlı CSV raporu üretir.
-     */
     public CsvRaporSonucu dersRaporCsvOlustur(Integer dersId) {
-        Ders ders = dersGetirVeyaHata(dersId);
+        Ders ders = yetkiServisi.dersErisimKontrol(dersId);
         List<YoklamaOturumu> oturumlar = yoklamaOturumuRepository.findByDersIdAsc(dersId);
         List<KayitliOgrenciDto> kayitliListesi = dersOgrenciRepository.findKayitliOgrencilerHafif(dersId);
         List<YoklamaSatirDto> tumYoklamalar = yoklamaRepository.findSatirlarByDersId(dersId);
@@ -1017,7 +1043,7 @@ public class YoklamaService {
                 .thenComparing(id -> ogrenciBilgiMap.get(id)[1]));
 
         StringBuilder sb = new StringBuilder();
-        sb.append('\uFEFF'); // UTF-8 BOM (Excel Türkçe karakter uyumu)
+        sb.append('\uFEFF');
 
         List<String> basliklar = new ArrayList<>();
         basliklar.add("Öğrenci No");
@@ -1062,16 +1088,8 @@ public class YoklamaService {
 
     // ==================== YARDIMCI METOTLAR ====================
 
-    private YoklamaOturumu oturumGetirVeyaHata(Integer oturumId) {
-        if (oturumId == null) {
-            throw new GecersizIstekException("'oturumId' boş olamaz.");
-        }
-        return yoklamaOturumuRepository.findByIdWithDers(oturumId)
-                .orElseThrow(() -> new KayitBulunamadiException("Yoklama oturumu bulunamadı (ID: " + oturumId + ")"));
-    }
-
     private YoklamaOturumu acikOturumGetirVeyaOtomatikAc(Integer dersId) {
-        Ders ders = dersGetirVeyaHata(dersId);
+        Ders ders = yetkiServisi.dersErisimKontrol(dersId);
         Optional<YoklamaOturumu> mevcutAcik = yoklamaOturumuRepository.findByDersIdAndDurum(dersId, OturumDurumu.OPEN);
         if (mevcutAcik.isPresent()) {
             return mevcutAcik.get();
@@ -1086,6 +1104,18 @@ public class YoklamaService {
         otomatik.setOlusturmaZamani(OffsetDateTime.now(ISTANBUL_ZONE));
         otomatik.setKapanisZamani(null);
         return yoklamaOturumuRepository.save(otomatik);
+    }
+
+    private Map<String, Object> dersMapOlustur(Ders d, Hoca hoca) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("dersId", d.getDersId());
+        map.put("dersKodu", d.getDersKodu());
+        map.put("dersAdi", d.getDersAdi());
+        map.put("hocaId", hoca != null ? hoca.getHocaId() : null);
+        map.put("hocaAdSoyad", hoca != null ? hoca.getAdSoyad() : null);
+        map.put("hocaKullaniciAdi", hoca != null ? hoca.getKullaniciAdi() : null);
+        map.put("sahipsizMi", hoca == null);
+        return map;
     }
 
     private Map<String, Object> oturumMapOlustur(YoklamaOturumu o, long katilanSayisi, long toplamKayitli) {

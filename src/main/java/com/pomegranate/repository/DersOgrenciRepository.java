@@ -32,9 +32,6 @@ public interface DersOgrenciRepository extends JpaRepository<DersOgrenci, Intege
     @Query("SELECT k.ogrenci.ogrenciId FROM DersOgrenci k WHERE k.ders.dersId = :dersId")
     Set<Integer> findKayitliOgrenciIdleri(@Param("dersId") Integer dersId);
 
-    /**
-     * Derse kayıtlı öğrencileri ağır yüz vektörünü OKUMADAN tek sorguda getirir.
-     */
     @Query("""
             SELECT new com.pomegranate.dto.KayitliOgrenciDto(
                 k.kayitId,
@@ -51,9 +48,6 @@ public interface DersOgrenciRepository extends JpaRepository<DersOgrenci, Intege
             """)
     List<KayitliOgrenciDto> findKayitliOgrencilerHafif(@Param("dersId") Integer dersId);
 
-    /**
-     * Derse henüz kayıtlı OLMAYAN öğrencileri ağır yüz vektörünü okumadan listeler.
-     */
     @Query("""
             SELECT new com.pomegranate.dto.OgrenciHafifDto(
                 o.ogrenciId,
@@ -71,9 +65,6 @@ public interface DersOgrenciRepository extends JpaRepository<DersOgrenci, Intege
             """)
     List<OgrenciHafifDto> findDerseKayitsizOgrencilerHafif(@Param("dersId") Integer dersId);
 
-    /**
-     * Kiosk ekranı için yalnızca derse kayıtlı öğrencileri yüz vektörleriyle birlikte getirir.
-     */
     @Query("""
             SELECT o
             FROM DersOgrenci k
@@ -83,17 +74,26 @@ public interface DersOgrenciRepository extends JpaRepository<DersOgrenci, Intege
             """)
     List<Ogrenci> findKayitliOgrencilerYuzVerisiyle(@Param("dersId") Integer dersId);
 
-    /**
-     * Öğrencinin kayıtlı olduğu dersleri listeler.
-     */
     @Query("""
             SELECT d
             FROM DersOgrenci k
             JOIN k.ders d
+            LEFT JOIN FETCH d.hoca
             WHERE k.ogrenci.ogrenciId = :ogrenciId
             ORDER BY d.dersKodu ASC
             """)
     List<Ders> findDerslerByOgrenciId(@Param("ogrenciId") Integer ogrenciId);
+
+    @Query("""
+            SELECT d
+            FROM DersOgrenci k
+            JOIN k.ders d
+            JOIN FETCH d.hoca h
+            WHERE k.ogrenci.ogrenciId = :ogrenciId
+              AND h.hocaId = :hocaId
+            ORDER BY d.dersKodu ASC
+            """)
+    List<Ders> findDerslerByOgrenciIdAndHocaId(@Param("ogrenciId") Integer ogrenciId, @Param("hocaId") Integer hocaId);
 
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Transactional

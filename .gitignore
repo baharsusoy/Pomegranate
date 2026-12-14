@@ -28,7 +28,13 @@ bin/
 
 ### Mac OS ###
 .DS_Store
+
+### Build, IDE & Secrets ###
 target/
 .idea/
 *.iml
 .env
+.env.*
+yuz_verileri.json
+*.sql
+!src/main/resources/db/migration/*.sql
