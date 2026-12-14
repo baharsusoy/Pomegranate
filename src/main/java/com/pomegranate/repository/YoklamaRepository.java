@@ -1,5 +1,6 @@
 package com.pomegranate.repository;
 
+import com.pomegranate.dto.YoklamaSahipDto;
 import com.pomegranate.dto.YoklamaSatirDto;
 import com.pomegranate.entity.Ders;
 import com.pomegranate.entity.Ogrenci;
@@ -13,6 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 @Repository
@@ -30,9 +32,15 @@ public interface YoklamaRepository extends JpaRepository<Yoklama, Integer> {
     @Query("SELECT y.oturum.oturumId, COUNT(y.yoklamaId) FROM Yoklama y WHERE y.ders.dersId = :dersId GROUP BY y.oturum.oturumId")
     List<Object[]> countGroupByOturumForDers(@Param("dersId") Integer dersId);
 
-    /**
-     * Yüz vektörü okumadan ve LazyInitializationException üretmeden tek sorguda oturum yoklamalarını döner.
-     */
+    @Query("""
+            SELECT new com.pomegranate.dto.YoklamaSahipDto(y.yoklamaId, d.dersId, h.hocaId)
+            FROM Yoklama y
+            JOIN y.ders d
+            LEFT JOIN d.hoca h
+            WHERE y.yoklamaId = :yoklamaId
+            """)
+    Optional<YoklamaSahipDto> findSahipBilgisiByYoklamaId(@Param("yoklamaId") Integer yoklamaId);
+
     @Query("""
             SELECT new com.pomegranate.dto.YoklamaSatirDto(
                 y.yoklamaId,
@@ -133,6 +141,33 @@ public interface YoklamaRepository extends JpaRepository<Yoklama, Integer> {
             ORDER BY y.tarih DESC, y.kayitZamani DESC, y.yoklamaId DESC
             """)
     List<YoklamaSatirDto> findSatirlarByOgrenciId(@Param("ogrenciId") Integer ogrenciId);
+
+    @Query("""
+            SELECT new com.pomegranate.dto.YoklamaSatirDto(
+                y.yoklamaId,
+                o.ogrenciId,
+                o.ogrenciNo,
+                o.ogrenciAdSoyad,
+                d.dersId,
+                d.dersKodu,
+                d.dersAdi,
+                y.tarih,
+                ot.oturumId,
+                ot.baslik,
+                ot.durum,
+                y.kayitZamani,
+                y.kaynak
+            )
+            FROM Yoklama y
+            JOIN y.ogrenci o
+            JOIN y.ders d
+            JOIN d.hoca h
+            JOIN y.oturum ot
+            WHERE o.ogrenciId = :ogrenciId
+              AND h.hocaId = :hocaId
+            ORDER BY y.tarih DESC, y.kayitZamani DESC, y.yoklamaId DESC
+            """)
+    List<YoklamaSatirDto> findSatirlarByOgrenciIdAndHocaId(@Param("ogrenciId") Integer ogrenciId, @Param("hocaId") Integer hocaId);
 
     List<Yoklama> findByDersAndTarih(Ders ders, LocalDate tarih);
 

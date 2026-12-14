@@ -125,6 +125,46 @@ public final class IstekAraclari {
         }
     }
 
+    public static Integer opsiyonelInt(Map<?, ?> body, String alanAdi) {
+        if (body == null || !body.containsKey(alanAdi) || body.get(alanAdi) == null) {
+            return null;
+        }
+        String str = String.valueOf(body.get(alanAdi)).trim();
+        if (str.isEmpty()) {
+            return null;
+        }
+        return zorunluInt(body, alanAdi);
+    }
+
+    public static List<Integer> opsiyonelIntListesi(Map<?, ?> body, String alanAdi) {
+        if (body == null || !body.containsKey(alanAdi) || body.get(alanAdi) == null) {
+            return List.of();
+        }
+        Object raw = body.get(alanAdi);
+        if (!(raw instanceof List<?> list)) {
+            throw new GecersizIstekException("'" + alanAdi + "' bir JSON dizisi (array) olmalıdır.");
+        }
+        List<Integer> sonuc = new ArrayList<>(list.size());
+        for (Object item : list) {
+            if (item == null) {
+                continue;
+            }
+            if (item instanceof Number n) {
+                sonuc.add(n.intValue());
+            } else {
+                String temiz = String.valueOf(item).trim();
+                if (!temiz.isEmpty()) {
+                    try {
+                        sonuc.add(Integer.parseInt(temiz));
+                    } catch (NumberFormatException ex) {
+                        throw new GecersizIstekException("'" + alanAdi + "' içinde geçersiz sayısal değer: " + temiz);
+                    }
+                }
+            }
+        }
+        return sonuc;
+    }
+
     public static List<String> metinListesi(Map<?, ?> body, String alanAdi, boolean zorunlu) {
         govdeKontrol(body);
         Object raw = body.get(alanAdi);

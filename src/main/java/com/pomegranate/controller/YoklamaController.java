@@ -1,7 +1,6 @@
 package com.pomegranate.controller;
 
 import com.pomegranate.dto.TopluYoklamaKalemi;
-import com.pomegranate.entity.Ders;
 import com.pomegranate.entity.Ogrenci;
 import com.pomegranate.service.YoklamaService;
 import com.pomegranate.util.IstekAraclari;
@@ -32,12 +31,15 @@ public class YoklamaController {
 
     // ==================== DERS ENDPOINT'LERİ ====================
 
-    // 1. Yeni Ders Ekle [POST /api/courses]
+    // 1. Yeni Ders Ekle (Token'daki hocaya otomatik bağlar; ADMIN hocaId veya sahipsiz verebilir) [POST /api/courses]
     @PostMapping("/courses")
     public ResponseEntity<Map<String, Object>> addCourse(@RequestBody Map<String, Object> requestData) {
         String dersKodu = IstekAraclari.zorunluMetin(requestData, "dersKodu");
         String dersAdi = IstekAraclari.zorunluMetin(requestData, "dersAdi");
-        Ders kaydedilen = yoklamaService.dersEkle(dersKodu, dersAdi);
+        Integer opsiyonelHocaId = IstekAraclari.opsiyonelInt(requestData, "hocaId");
+        boolean sahipsiz = IstekAraclari.opsiyonelBoolean(requestData, "sahipsiz", false);
+
+        Map<String, Object> kaydedilen = yoklamaService.dersEkle(dersKodu, dersAdi, opsiyonelHocaId, sahipsiz);
 
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("status", "success");
@@ -45,10 +47,16 @@ public class YoklamaController {
         return ResponseEntity.ok(response);
     }
 
-    // 2. Tüm Dersleri Listele [GET /api/courses]
+    // 2. Dersleri Listele (HOCA sadece kendi derslerini, ADMIN tüm dersleri görür) [GET /api/courses]
     @GetMapping("/courses")
-    public ResponseEntity<List<Ders>> getAllCourses() {
-        return ResponseEntity.ok(yoklamaService.tumDersleriGetir());
+    public ResponseEntity<List<Map<String, Object>>> getAllCourses() {
+        return ResponseEntity.ok(yoklamaService.tumDersleriYetkiyeGoreGetir());
+    }
+
+    // Boşta (hoca_id IS NULL) Bir Dersi Sonradan Üzerine Al [POST /api/courses/{dersId}/claim]
+    @PostMapping("/courses/{dersId}/claim")
+    public ResponseEntity<Map<String, Object>> claimCourse(@PathVariable Integer dersId) {
+        return ResponseEntity.ok(yoklamaService.dersSahiplen(dersId));
     }
 
     // 3. Ders Sil [DELETE /api/courses/{dersId}]
@@ -64,7 +72,7 @@ public class YoklamaController {
     }
 
     // Ders Oturum Bazlı CSV Raporu İndir [GET /api/courses/{dersId}/report.csv]
-    @GetMapping(value = "/courses/{dersId}/report.csv", produces = "text/csv;charset=UTF-8")
+    @GetMapping("/courses/{dersId}/report.csv")
     public ResponseEntity<byte[]> exportCourseReportCsv(@PathVariable Integer dersId) {
         YoklamaService.CsvRaporSonucu csv = yoklamaService.dersRaporCsvOlustur(dersId);
 
@@ -175,9 +183,9 @@ public class YoklamaController {
         return ResponseEntity.ok(yoklamaService.ogrenciGetirByNo(ogrenciNo));
     }
 
-    // Öğrencinin Kayıtlı Olduğu Dersleri Getir [GET /api/students/{ogrenciNo}/courses]
+    // Öğrencinin Kayıtlı Olduğu Dersleri Getir (HOCA sadece kendi derslerini görür) [GET /api/students/{ogrenciNo}/courses]
     @GetMapping("/students/{ogrenciNo}/courses")
-    public ResponseEntity<List<Ders>> getStudentCourses(@PathVariable String ogrenciNo) {
+    public ResponseEntity<List<Map<String, Object>>> getStudentCourses(@PathVariable String ogrenciNo) {
         return ResponseEntity.ok(yoklamaService.ogrencininDersleriniGetir(ogrenciNo));
     }
 
@@ -198,7 +206,7 @@ public class YoklamaController {
         return ResponseEntity.ok(response);
     }
 
-    // 8. Öğrenci Sil (ID ile - Geriye Uyumlu) [DELETE /api/students/{ogrenciId}]
+    // 8. Öğrenci Sil (Yalnızca ADMIN) [DELETE /api/students/{ogrenciId}]
     @DeleteMapping("/students/{ogrenciId}")
     public ResponseEntity<Map<String, Object>> deleteStudent(@PathVariable Integer ogrenciId) {
         yoklamaService.ogrenciSil(ogrenciId);
@@ -209,7 +217,7 @@ public class YoklamaController {
         return ResponseEntity.ok(response);
     }
 
-    // Öğrenci Numarası İle Güvenli Silme [DELETE /api/students/by-no/{ogrenciNo}]
+    // Öğrenci Numarası İle Güvenli Silme (Yalnızca ADMIN) [DELETE /api/students/by-no/{ogrenciNo}]
     @DeleteMapping("/students/by-no/{ogrenciNo}")
     public ResponseEntity<Map<String, Object>> deleteStudentByNo(@PathVariable String ogrenciNo) {
         yoklamaService.ogrenciSilByNo(ogrenciNo);
@@ -220,9 +228,9 @@ public class YoklamaController {
         return ResponseEntity.ok(response);
     }
 
-    // ==================== YOKLAMA ENDPOINT'LERİ (GERİYE UYUMLU) ====================
+    // ==================== YOKLAMA ENDPOINT'LERİ ====================
 
-    // 9. Canlı Kamera Yoklama Okuma (Açık oturum yoksa otomatik açar) [POST /api/attendance/scan]
+    // 9. Canlı Kamera Yoklama Okuma [POST /api/attendance/scan]
     @PostMapping("/attendance/scan")
     public ResponseEntity<Map<String, Object>> scanAttendance(@RequestBody Map<String, Object> requestData) {
         Integer dersId = IstekAraclari.zorunluInt(requestData, "dersId");
@@ -232,7 +240,7 @@ public class YoklamaController {
         return ResponseEntity.ok(yoklamaService.dersIcinYoklamaAlDetayli(dersId, ogrenciNo, zaman));
     }
 
-    // Mobil SQLite Toplu Yoklama Kaydetme (Açık oturum yoksa otomatik açar) [POST /api/attendance/bulk_scan]
+    // Mobil SQLite Toplu Yoklama Kaydetme [POST /api/attendance/bulk_scan]
     @PostMapping("/attendance/bulk_scan")
     public ResponseEntity<Map<String, Object>> bulkScanAttendance(@RequestBody Map<String, Object> requestData) {
         Integer dersId = IstekAraclari.zorunluInt(requestData, "dersId");
@@ -269,18 +277,18 @@ public class YoklamaController {
         return ResponseEntity.ok(yoklamaService.dersinTumYoklamalariniFormatliGetir(dersId));
     }
 
-    // 13. Bir Öğrencinin Katıldığı Tüm Yoklamaları Getir [GET /api/attendance/student/{ogrenciNo}]
+    // 13. Bir Öğrencinin Katıldığı Yoklamaları Getir (HOCA sadece kendi derslerindekini görür) [GET /api/attendance/student/{ogrenciNo}]
     @GetMapping("/attendance/student/{ogrenciNo}")
     public ResponseEntity<List<Map<String, Object>>> getStudentAttendanceHistory(@PathVariable String ogrenciNo) {
         return ResponseEntity.ok(yoklamaService.ogrencininYoklamaGecmisiniFormatliGetir(ogrenciNo));
     }
 
-    // 14. Hatalı Yoklama Kaydını Sil (Kapalı oturumlar dahil) [DELETE /api/attendance/{yoklamaId}]
+    // 14. Hatalı Yoklama Kaydını Sil [DELETE /api/attendance/{yoklamaId}]
     @DeleteMapping("/attendance/{yoklamaId}")
-    public ResponseEntity<Map<String, Object>> deleteAttendance(@PathVariable Integer yoklamaId) {
+    public ResponseEntity<Map<String, String>> deleteAttendance(@PathVariable Integer yoklamaId) {
         yoklamaService.yoklamaSil(yoklamaId);
 
-        Map<String, Object> response = new LinkedHashMap<>();
+        Map<String, String> response = new LinkedHashMap<>();
         response.put("status", "success");
         response.put("message", "Yoklama kaydı silindi.");
         return ResponseEntity.ok(response);

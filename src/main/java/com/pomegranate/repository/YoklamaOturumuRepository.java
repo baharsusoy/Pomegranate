@@ -19,7 +19,8 @@ public interface YoklamaOturumuRepository extends JpaRepository<YoklamaOturumu, 
     @Query("""
             SELECT o
             FROM YoklamaOturumu o
-            JOIN FETCH o.ders
+            JOIN FETCH o.ders d
+            LEFT JOIN FETCH d.hoca
             WHERE o.oturumId = :oturumId
             """)
     Optional<YoklamaOturumu> findByIdWithDers(@Param("oturumId") Integer oturumId);

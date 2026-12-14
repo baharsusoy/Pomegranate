@@ -1,5 +1,6 @@
 package com.pomegranate.entity;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import jakarta.persistence.*;
 
@@ -21,6 +22,11 @@ public class Ders {
     @Column(name = "ders_adi", nullable = false, length = 100)
     private String dersAdi;
 
+    @JsonIgnore
+    @ManyToOne(fetch = FetchType.LAZY, optional = true)
+    @JoinColumn(name = "hoca_id", nullable = true, foreignKey = @ForeignKey(name = "fk_ders_hoca"))
+    private Hoca hoca;
+
     // --- Getter ve Setter Metotları ---
     public Integer getDersId() { return dersId; }
     public void setDersId(Integer dersId) { this.dersId = dersId; }
@@ -30,4 +36,8 @@ public class Ders {
 
     public String getDersAdi() { return dersAdi; }
     public void setDersAdi(String dersAdi) { this.dersAdi = dersAdi; }
+
+    @JsonIgnore
+    public Hoca getHoca() { return hoca; }
+    public void setHoca(Hoca hoca) { this.hoca = hoca; }
 }

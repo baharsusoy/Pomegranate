@@ -4,6 +4,8 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -15,6 +17,26 @@ import java.util.Map;
 
 @RestControllerAdvice
 public class GlobalHataYonetici {
+
+    @ExceptionHandler(KimlikDogrulamaException.class)
+    public ResponseEntity<Map<String, Object>> handleKimlikHatasi(KimlikDogrulamaException ex) {
+        return hataYaniti(HttpStatus.UNAUTHORIZED, ex.getMessage());
+    }
+
+    @ExceptionHandler(AuthenticationException.class)
+    public ResponseEntity<Map<String, Object>> handleSpringAuthentication(AuthenticationException ex) {
+        return hataYaniti(HttpStatus.UNAUTHORIZED, "Kimlik doğrulama başarısız: " + ex.getMessage());
+    }
+
+    @ExceptionHandler(YetkisizErisimException.class)
+    public ResponseEntity<Map<String, Object>> handleYetkisizErisim(YetkisizErisimException ex) {
+        return hataYaniti(HttpStatus.FORBIDDEN, ex.getMessage());
+    }
+
+    @ExceptionHandler(AccessDeniedException.class)
+    public ResponseEntity<Map<String, Object>> handleSpringAccessDenied(AccessDeniedException ex) {
+        return hataYaniti(HttpStatus.FORBIDDEN, "Bu işlem için yetkiniz bulunmuyor.");
+    }
 
     @ExceptionHandler(KayitBulunamadiException.class)
     public ResponseEntity<Map<String, Object>> handleNotFound(KayitBulunamadiException ex) {
@@ -68,6 +90,8 @@ public class GlobalHataYonetici {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("status", "error");
         body.put("message", message);
-        return ResponseEntity.status(status).body(body);
+        return ResponseEntity.status(status)
+                .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                .body(body);
     }
 }
