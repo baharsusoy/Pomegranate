@@ -114,6 +114,62 @@ class _AyarlarScreenState extends State<AyarlarScreen> {
     await _kuyruk.kapat();
   }
 
+  /// PUT /profile: ad soyad ve e-posta (boş e-posta sunucuda silinir).
+  Future<void> _profilDuzenle() async {
+    final h = Hesap.instance.hoca;
+    if (h == null) return;
+    if (!Hesap.instance.tokenGecerli && !await tekrarGirisYap(context)) return;
+    if (!mounted) return;
+    final ad = TextEditingController(text: h.adSoyad), eposta = TextEditingController(text: h.email ?? '');
+    final tamam = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: context.nar.sheetBg,
+        title: Text('Profili düzenle', style: NarText.display(20, color: context.nar.text)),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          TextField(
+            controller: ad,
+            textCapitalization: TextCapitalization.words,
+            decoration: const InputDecoration(labelText: 'Ad soyad'),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: eposta,
+            keyboardType: TextInputType.emailAddress,
+            autocorrect: false,
+            decoration: const InputDecoration(labelText: 'E-posta (boş bırakılırsa silinir)'),
+          ),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Vazgeç')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Kaydet')),
+        ],
+      ),
+    );
+    final yeniAd = ad.text.trim(), yeniEposta = eposta.text.trim();
+    ad.dispose();
+    eposta.dispose();
+    if (tamam != true || !mounted) return;
+    if (yeniAd.isEmpty) {
+      hataGoster(context, 'Ad soyad boş olamaz');
+      return;
+    }
+    if (yeniEposta.isNotEmpty && !RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(yeniEposta)) {
+      hataGoster(context, 'Geçerli bir e-posta girin');
+      return;
+    }
+    try {
+      final g = await apiOf(context).profilGuncelle(adSoyad: yeniAd, email: yeniEposta);
+      await Hesap.instance.hocaGuncellendi(g);
+      if (mounted) {
+        setState(() {});
+        bilgiGoster(context, 'Profil bilgileri güncellendi');
+      }
+    } catch (e) {
+      if (mounted) hataGoster(context, cevrimiciHata(e, 'Profili güncellemek'));
+    }
+  }
+
   Future<void> _sifreDegistir() async {
     final mevcut = TextEditingController(), yeni = TextEditingController();
     final tamam = await showDialog<bool>(
@@ -219,6 +275,7 @@ class _AyarlarScreenState extends State<AyarlarScreen> {
             onPressed: () => tekrarGirisYap(context),
             child: const Text('Tekrar giriş yap', style: TextStyle(color: Colors.white)),
           ),
+        TextButton(onPressed: _profilDuzenle, child: Text('Profili düzenle', style: TextStyle(color: c.accent))),
         TextButton(onPressed: _sifreDegistir, child: Text('Şifre değiştir', style: TextStyle(color: c.accent))),
         TextButton(onPressed: _cikis, child: Text('Çıkış yap', style: TextStyle(color: c.danger))),
       ]),

@@ -29,6 +29,22 @@ void main() {
   Future<Ders> dersi(String kod) async => (await k.dersler()).firstWhere((d) => d.dersKodu == kod);
   Future<Ogrenci> ogr(String no) async => (await k.ogrenci(no))!;
 
+  test('boştaki dersi sahiplenince senkronda telefona gelir; alınmış ders 409 verir', () async {
+    final bos = s.dersVer('BSM308', 'Web Programlama', hoca: null);
+    final baskasinin = s.dersVer('BSM311', 'Ağlar', hoca: 2);
+    await k.senkronize(api);
+    expect((await k.dersler()).map((d) => d.dersKodu), isNot(contains('BSM308')));
+    expect((await api.bostaDersler()).map((d) => d.dersId), [bos]);
+
+    await api.dersSahiplen(bos);
+    await k.senkronize(api);
+    expect((await k.dersler()).map((d) => d.dersKodu), contains('BSM308'));
+    expect(await api.bostaDersler(), isEmpty);
+
+    await expectLater(api.dersSahiplen(baskasinin), throwsA(isA<ApiException>().having((e) => e.cakisma, 'cakisma', isTrue)));
+    expect((await k.dersler()).map((d) => d.dersKodu), isNot(contains('BSM311')));
+  });
+
   test('internetsiz ders + öğrenci + derse kayıt + yoklama → senkronda sunucu aynı olur', () async {
     api.baglantiYok = true;
     final d = await k.dersEkle('BSM999', 'Deneme Dersi');

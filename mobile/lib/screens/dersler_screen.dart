@@ -2,11 +2,14 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../api/api_client.dart';
+import '../auth/hesap.dart';
 import '../kuyruk.dart';
 import '../models/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/nar_widgets.dart';
 import 'ders_detay_screen.dart';
+import 'giris_screen.dart';
 
 /// 1 · Dersler — telefondaki veritabanından okur. Ders internetsiz de eklenebilir; sunucuya senkronda gider.
 class DerslerScreen extends StatefulWidget {
@@ -239,6 +242,148 @@ class _DersEkleSheetState extends State<_DersEkleSheet> {
             onPressed: _gonderiliyor ? null : _kaydet,
             child: Text(_gonderiliyor ? 'Kaydediliyor…' : 'Kaydet', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: Colors.white)),
           ),
+        ),
+        const SizedBox(height: 4),
+        TextButton.icon(
+          onPressed: _gonderiliyor ? null : _bostaDersAl,
+          icon: Icon(Icons.how_to_reg_outlined, size: 18, color: c.accent),
+          label: Text('Sistemde olan, boştaki bir dersi üstüne al', style: TextStyle(color: c.accent)),
+        ),
+      ]),
+    );
+  }
+
+  /// Dersi zaten sistemde olan ama hocası olmayan bir dersi seçtirir (POST /courses/{id}/claim).
+  Future<void> _bostaDersAl() async {
+    final alindi = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => const _BostaDersSheet(),
+    );
+    if (alindi == true && mounted) Navigator.pop(context, true);
+  }
+}
+
+/// Boştaki (sahipsiz) dersler; birine dokununca sunucuda üstüne alınır ve telefona senkronlanır.
+/// İnternet ister: sahiplik sunucuda belirlenir.
+class _BostaDersSheet extends StatefulWidget {
+  const _BostaDersSheet();
+
+  @override
+  State<_BostaDersSheet> createState() => _BostaDersSheetState();
+}
+
+class _BostaDersSheetState extends State<_BostaDersSheet> {
+  List<Ders>? _dersler;
+  String? _hata;
+  int? _aliniyor; // dersId
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _yukle());
+  }
+
+  Future<void> _yukle() async {
+    setState(() {
+      _dersler = null;
+      _hata = null;
+    });
+    try {
+      final l = await apiOf(context).bostaDersler();
+      if (mounted) setState(() => _dersler = l);
+    } catch (e) {
+      if (mounted) setState(() => _hata = cevrimiciHata(e, 'Boştaki dersleri görmek'));
+    }
+  }
+
+  Future<void> _al(Ders d) async {
+    if (!Hesap.instance.tokenGecerli && !await tekrarGirisYap(context)) return;
+    if (!mounted) return;
+    setState(() {
+      _aliniyor = d.dersId;
+      _hata = null;
+    });
+    try {
+      final api = apiOf(context);
+      await api.dersSahiplen(d.dersId);
+      // Ders artık bu hocanın: telefondaki listeye gelmesi için senkronize et.
+      final r = await YoklamaKuyrugu.instance.senkronize(api);
+      if (!mounted) return;
+      bilgiGoster(context, r.hata == null ? '${d.dersKodu} artık sizin dersiniz' : '${d.dersKodu} alındı · ${r.ozet}');
+      Navigator.pop(context, true);
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _hata = e.message);
+      if (e.cakisma || e.bulunamadi) await _yukle(); // bu arada başkası almış ya da ders silinmiş
+    } catch (e) {
+      if (mounted) setState(() => _hata = cevrimiciHata(e, 'Dersi almak'));
+    } finally {
+      if (mounted) setState(() => _aliniyor = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.nar;
+    final l = _dersler;
+    return FractionallySizedBox(
+      heightFactor: 0.7,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
+          child: Text('Boştaki dersler', style: NarText.display(24, color: c.text)),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+          child: Text('Henüz bir öğretmene atanmamış dersler. Seçtiğiniz ders sizin hesabınıza bağlanır.',
+              style: TextStyle(fontSize: 13, color: c.muted)),
+        ),
+        if (_hata != null)
+          Container(
+            margin: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(color: c.errBg, borderRadius: BorderRadius.circular(12)),
+            child: Row(children: [
+              Expanded(child: Text(_hata!, style: TextStyle(color: c.err, fontSize: 14))),
+              if (l == null) TextButton(onPressed: _yukle, child: Text('Tekrar dene', style: TextStyle(color: c.err))),
+            ]),
+          ),
+        Expanded(
+          child: l == null
+              ? (_hata == null ? const Center(child: CircularProgressIndicator()) : const SizedBox.shrink())
+              : l.isEmpty
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Text('Şu an boşta ders yok. Yeni ders ekleyebilirsiniz.',
+                            textAlign: TextAlign.center, style: TextStyle(color: c.muted)),
+                      ),
+                    )
+                  : ListView.separated(
+                      padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+                      itemCount: l.length,
+                      separatorBuilder: (_, __) => Divider(height: 1, color: c.line),
+                      itemBuilder: (_, i) {
+                        final d = l[i];
+                        final buMu = _aliniyor == d.dersId;
+                        return ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(d.dersAdi, style: TextStyle(fontWeight: FontWeight.w600, color: c.text)),
+                          subtitle: Text(d.dersKodu, style: NarText.mono(13, color: c.muted)),
+                          trailing: buMu
+                              ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.5))
+                              : FilledButton(
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: c.brightButton,
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                  ),
+                                  onPressed: _aliniyor != null ? null : () => _al(d),
+                                  child: const Text('Al', style: TextStyle(color: Colors.white)),
+                                ),
+                        );
+                      },
+                    ),
         ),
       ]),
     );
