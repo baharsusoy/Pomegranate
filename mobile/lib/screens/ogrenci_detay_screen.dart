@@ -1,4 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+
+import '../api/api_client.dart';
+import '../auth/hesap.dart';
 
 import '../kuyruk.dart';
 import '../models/models.dart';
@@ -7,7 +12,9 @@ import '../widgets/nar_widgets.dart';
 import 'ogrenci_kayit_screen.dart';
 
 /// 6 · Öğrenci detayı — telefondaki veritabanından okur.
-/// Ad düzenleme (PUT /students/{no}) ve silme (DELETE /students/{ogrenciId}) sunucu ister.
+/// Ad düzenleme internetsiz yapılır (senkronda PUT /students/{no}). Silme bütün dersleri etkilediği
+/// için yalnızca ADMIN'e açık ve internet ister (DELETE /students/by-no/{no}); telefonda kaydedilip
+/// henüz gönderilmemiş öğrenci internetsiz silinir.
 class OgrenciDetayScreen extends StatefulWidget {
   const OgrenciDetayScreen({super.key, required this.ogrenciNo});
 
@@ -38,6 +45,7 @@ class _OgrenciDetayScreenState extends State<OgrenciDetayScreen> {
 
   /// Sadece telefondaki veritabanından okur.
   Future<void> _yukle() async {
+    if (!_kuyruk.acik) return;
     final o = await _kuyruk.ogrenci(widget.ogrenciNo);
     final g = await _kuyruk.kayitlar(ogrenciNo: widget.ogrenciNo);
     if (!mounted) return;
@@ -67,9 +75,9 @@ class _OgrenciDetayScreenState extends State<OgrenciDetayScreen> {
     ctrl.dispose();
     if (yeni == null || yeni.isEmpty || yeni == o.adSoyad || !mounted) return;
     try {
-      // Ad değiştirmek sunucu ister; sonra telefondaki kopya da güncellenir.
-      final g = await apiOf(context).ogrenciGuncelle(o.ogrenciNo, adSoyad: yeni);
-      await _kuyruk.ogrenciKaydedildi(g);
+      final api = apiOf(context);
+      await _kuyruk.ogrenciGuncelle(o.ogrenciNo, adSoyad: yeni);
+      unawaited(_kuyruk.gonder(api).then((_) {}, onError: (_) {}));
     } catch (e) {
       if (mounted) hataGoster(context, e);
     }
@@ -88,14 +96,13 @@ class _OgrenciDetayScreenState extends State<OgrenciDetayScreen> {
     }
     if (!mounted) return;
     try {
-      // Yeni backend tek istekte (numarayla) siler; eski backend'de önce yoklamalar, sonra öğrenci.
-      final silinen = await apiOf(context).ogrenciSilTumuyle(o) ?? n; // yeni backend sayı vermez
-      await _kuyruk.ogrenciSilindi(o.ogrenciNo);
+      await _kuyruk.ogrenciSil(apiOf(context), o);
       if (!mounted) return;
-      bilgiGoster(context, '${o.adSoyad} silindi${silinen > 0 ? ' ($silinen yoklama kaydıyla birlikte)' : ''}');
+      bilgiGoster(context, '${o.adSoyad} silindi${n > 0 ? ' ($n yoklama kaydıyla birlikte)' : ''}');
       Navigator.pop(context);
     } catch (e) {
-      if (mounted) hataGoster(context, 'Silinemedi: $e');
+      if (!mounted) return;
+      hataGoster(context, e is ApiException && e.yasak ? 'Öğrenci silmeyi yalnızca yönetici yapabilir' : cevrimiciHata(e, 'Öğrenci silmek'));
     }
   }
 
@@ -229,6 +236,8 @@ class _OgrenciDetayScreenState extends State<OgrenciDetayScreen> {
                   },
                 ),
         ),
+        // Öğrenci silme ortak havuzu etkiler: yalnızca yönetici (ya da henüz gönderilmemiş öğrenci).
+        if (Hesap.instance.hoca?.admin == true || o.yerel)
         Padding(
           padding: EdgeInsets.fromLTRB(20, 12, 20, 16 + MediaQuery.paddingOf(context).bottom),
           child: SizedBox(

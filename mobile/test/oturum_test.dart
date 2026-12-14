@@ -11,40 +11,60 @@ void main() {
   OturumKaydi k(String no, String gun, int oturum, {String ad = 'Ali Veli'}) =>
       OturumKaydi(dersId: 1, ogrenciNo: no, adSoyad: ad, gun: gun, oturum: oturum, zaman: DateTime(2026, 11, 29, 9, 5));
 
-  test('oturum: aynı gün aynı oturuma bir kez yazılır; başka oturuma ayrıca yazılır', () async {
+  test('oturum: aynı gün aynı oturuma bir kez yazılır; başka oturuma ayrıca yazılır; Excel kayıtları doğru', () async {
     final db = await YerelDb.ac(factory: databaseFactoryFfi, yol: inMemoryDatabasePath);
-    expect(await db.oturumEkle(k('1', '2026-11-29', 1)), isTrue);
-    expect(await db.oturumEkle(k('1', '2026-11-29', 1)), isFalse);
-    expect(await db.oturumEkle(k('1', '2026-11-29', 2)), isTrue);
-    expect(await db.oturumEkle(k('2', '2026-11-29', 2)), isTrue);
-    expect(await db.oturumEkle(k('1', '2026-11-30', 1)), isTrue);
-    expect(await db.oturumSayilari(1, '2026-11-29'), {1: 1, 2: 2});
-    expect(await db.oturumdakiler(1, '2026-11-29', 2), {'1', '2'});
-    expect((await db.oturumKayitlari(1)).length, 4);
+    final ders = await db.dersEkle('BIL', 'Test');
+    final o1 = await db.ogrenciEkle('1', 'Ali Veli', null);
+    final o2 = await db.ogrenciEkle('2', 'Can Su', null);
+    final gun1 = DateTime(2026, 11, 29, 9, 5), gun2 = DateTime(2026, 11, 30, 9, 5);
+    expect(await db.oturumaYaz(ders, o1, 1, zaman: gun1), isTrue);
+    expect(await db.oturumaYaz(ders, o1, 1, zaman: gun1), isFalse);
+    expect(await db.oturumaYaz(ders, o1, 2, zaman: gun1), isTrue);
+    expect(await db.oturumaYaz(ders, o2, 2, zaman: gun1), isTrue);
+    expect(await db.oturumaYaz(ders, o1, 1, zaman: gun2), isTrue);
+    expect(await db.oturumSayilari(ders.dersId, '2026-11-29'), {1: 1, 2: 2});
+    expect(await db.oturumdakiler(ders.dersId, '2026-11-29', 2), {'1', '2'});
+    final ex = await db.oturumKayitlari(ders.dersId);
+    expect(ex.map((x) => '${x.ogrenciNo}|${x.gun}|${x.oturum}'),
+        ['1|2026-11-29|1', '1|2026-11-29|2', '2|2026-11-29|2', '1|2026-11-30|1']);
+    // Derste aynı anda tek açık oturum.
+    final acik = await db.ham.query('yoklama_oturumlari', where: "durum = 'OPEN'");
+    expect(acik.length, 1);
+    expect(acik.single['tarih'], '2026-11-30');
+    // Listede öğrenci/gün başına tek satır, oturum başlıklarıyla.
+    final l = await db.kayitlar(dersId: ders.dersId, gun: gun1);
+    expect(l.length, 2);
+    expect(l.firstWhere((x) => x.ogrenciNo == '1').oturumlar.toSet(), {'Başta', 'Ortada'});
     await db.kapat();
   });
 
-  test('v3 veritabanı v4e yükselir, eski veriler kalır, oturum tablosu eklenir', () async {
-    final yol = inMemoryDatabasePath;
-    // Önce v3 şemasıyla (oturum tablosu olmadan) açıp kapatmadan yükseltmeyi deneyemeyiz;
-    // bu yüzden geçici dosya kullanılır.
-    final dosya = '${(await databaseFactoryFfi.getDatabasesPath())}/yukseltme_test.db';
-    await databaseFactoryFfi.deleteDatabase(dosya);
-    final eski = await databaseFactoryFfi.openDatabase(dosya,
-        options: OpenDatabaseOptions(
-          version: 3,
-          onCreate: (d, _) async {
-            await d.execute('CREATE TABLE dersler (ders_id INTEGER PRIMARY KEY, ders_kodu TEXT NOT NULL, ders_adi TEXT NOT NULL)');
-            await d.insert('dersler', {'ders_id': 7, 'ders_kodu': 'BIL', 'ders_adi': 'Test'});
-          },
-        ));
-    await eski.close();
-    final db = await YerelDb.ac(factory: databaseFactoryFfi, yol: dosya);
-    expect((await db.dersler()).single.dersId, 7);
-    expect(await db.oturumEkle(k('1', '2026-11-29', 3)), isTrue);
+  test('şema Postgres kısıtlarını uygular: tek açık oturum, CHECK, unique, CASCADE', () async {
+    final db = await YerelDb.ac(factory: databaseFactoryFfi, yol: inMemoryDatabasePath);
+    final h = db.ham;
+    await h.insert('dersler', {'ders_id': 1, 'ders_kodu': 'A', 'ders_adi': 'A'});
+    await h.insert('ogrenciler', {'ogrenci_id': 1, 'ogrenci_no': '1', 'ogrenci_ad_soyad': 'X'});
+    await h.insert('yoklama_oturumlari', {'oturum_id': 1, 'ders_id': 1, 'tarih': '2026-12-01', 'durum': 'OPEN', 'olusturma_zamani': 'z'});
+    // Aynı derste ikinci açık oturum olmaz.
+    expect(() => h.insert('yoklama_oturumlari', {'oturum_id': 2, 'ders_id': 1, 'tarih': '2026-12-01', 'durum': 'OPEN', 'olusturma_zamani': 'z'}),
+        throwsA(isA<DatabaseException>()));
+    // durum yalnızca OPEN/CLOSED.
+    expect(() => h.insert('yoklama_oturumlari', {'oturum_id': 3, 'ders_id': 1, 'tarih': '2026-12-01', 'durum': 'X', 'olusturma_zamani': 'z'}),
+        throwsA(isA<DatabaseException>()));
+    // Ders kodu ve öğrenci no tekil.
+    expect(() => h.insert('dersler', {'ders_id': 2, 'ders_kodu': 'A', 'ders_adi': 'B'}), throwsA(isA<DatabaseException>()));
+    expect(() => h.insert('ogrenciler', {'ogrenci_id': 2, 'ogrenci_no': '1', 'ogrenci_ad_soyad': 'Y'}), throwsA(isA<DatabaseException>()));
+    // Var olmayan derse oturum açılamaz (FK).
+    expect(() => h.insert('yoklama_oturumlari', {'oturum_id': 4, 'ders_id': 99, 'tarih': '2026-12-01', 'durum': 'CLOSED', 'olusturma_zamani': 'z'}),
+        throwsA(isA<DatabaseException>()));
+    // Aynı oturumda aynı öğrenci bir kez.
+    final y = {'yoklama_id': 1, 'oturum_id': 1, 'ders_id': 1, 'ogrenci_id': 1, 'tarih': '2026-12-01', 'kayit_zamani': 'z'};
+    await h.insert('yoklama', y);
+    expect(() => h.insert('yoklama', {...y, 'yoklama_id': 2}), throwsA(isA<DatabaseException>()));
+    // Ders silinince oturum ve yoklama da gider (CASCADE).
+    await h.delete('dersler');
+    expect(await h.query('yoklama_oturumlari'), isEmpty);
+    expect(await h.query('yoklama'), isEmpty);
     await db.kapat();
-    await databaseFactoryFfi.deleteDatabase(dosya);
-    expect(yol, isNotEmpty);
   });
 
   test('öğrenilen vektörler: öğrenci başına en yeni 5 tanesi kalır', () async {

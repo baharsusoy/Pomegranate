@@ -3,10 +3,11 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
+import 'auth/hesap.dart';
 import 'screens/ayarlar_screen.dart';
 import 'screens/dersler_screen.dart';
+import 'screens/giris_screen.dart';
 import 'screens/ogrenciler_screen.dart';
-import 'api/api_client.dart';
 import 'kuyruk.dart';
 import 'settings.dart';
 import 'theme/app_theme.dart';
@@ -53,7 +54,10 @@ class _AcilisState extends State<_Acilis> {
     final bekle = Future<void>.delayed(const Duration(milliseconds: 1200));
     try {
       final s = await AppSettings.load().timeout(const Duration(seconds: 5));
-      await YoklamaKuyrugu.instance.yukle().timeout(const Duration(seconds: 5));
+      // Son giriş yapan hoca varsa onun veritabanı açılır (internetsiz de çalışır).
+      await Hesap.instance.yukle().timeout(const Duration(seconds: 5));
+      final hoca = Hesap.instance.hoca;
+      if (hoca != null) await YoklamaKuyrugu.instance.yukle(hoca: hoca).timeout(const Duration(seconds: 20));
       await bekle;
       if (mounted) {
         setState(() {
@@ -117,7 +121,22 @@ class PomegranateApp extends StatelessWidget {
         GlobalWidgetsLocalizations.delegate,
         GlobalCupertinoLocalizations.delegate,
       ],
-      home: const AnaKabuk(),
+      home: const Kok(),
+    );
+  }
+}
+
+/// Hesap varsa ana ekran, yoksa giriş ekranı. Çıkış yapılınca giriş ekranına döner.
+class Kok extends StatelessWidget {
+  const Kok({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: Hesap.instance,
+      builder: (context, _) => Hesap.instance.girisli && YoklamaKuyrugu.instance.acik
+          ? AnaKabuk(key: ValueKey(Hesap.instance.hoca!.hocaId))
+          : const GirisScreen(),
     );
   }
 }
@@ -138,9 +157,10 @@ class _AnaKabukState extends State<AnaKabuk> {
     super.initState();
     // Ekranlar telefondaki veritabanından hemen açılır. Sunucuya ulaşılırsa arka planda bir kez
     // sessizce senkronize edilir; ulaşılamazsa bir şey olmaz.
-    unawaited(YoklamaKuyrugu.instance.senkronize(ApiClient(AppScope.read(context).backendUrl)));
-    // Telefonda bekleyen yoklamalar, uygulama açıkken 20 sn'de bir gönderilmeye çalışılır.
-    YoklamaKuyrugu.instance.otomatikBaslat(() => ApiClient(AppScope.read(context).backendUrl));
+    // Token yoksa (süresi dolmuş) sessizce atlanır; Ayarlar'da "tekrar giriş yap" görünür.
+    unawaited(YoklamaKuyrugu.instance.senkronize(apiOf(context)));
+    // Telefonda bekleyen değişiklikler, uygulama açıkken 20 sn'de bir gönderilmeye çalışılır.
+    YoklamaKuyrugu.instance.otomatikBaslat(() => apiOf(context));
   }
 
   @override

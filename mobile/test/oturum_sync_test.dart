@@ -1,254 +1,151 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pomegranate_mobile/api/api_client.dart';
+import 'package:path/path.dart' as p;
 import 'package:pomegranate_mobile/db/yerel_db.dart';
+import 'package:pomegranate_mobile/kuyruk.dart';
 import 'package:pomegranate_mobile/models/models.dart';
 import 'package:pomegranate_mobile/sync/sync_uzak.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-class SahteOturum {
-  SahteOturum(this.id, this.tarih, {this.acik = true, this.kapanis});
-  final int id;
-  final String tarih;
-  bool acik;
-  DateTime? kapanis;
-  final Map<String, DateTime> kayitlar = {};
-}
+import 'sahte_sunucu.dart';
 
-/// Oturum destekli backend'i (backend-update2) taklit eden sahte API.
-class SahteOturumApi extends ApiClient {
-  SahteOturumApi({this.destek = true, this.kayitli = const {}, this.baglantiYok = false, this.dersYok = false})
-      : super('http://oturum-${_sayac++}');
-  static int _sayac = 0;
-  final bool destek, baglantiYok, dersYok;
-  final Set<String> kayitli; // derse kayıtlı öğrenciler (boşsa herkes kabul)
-  final oturumlarListe = <SahteOturum>[];
-  final cagrilar = <String>[];
-  final eskiBulk = <List<String>>[];
-  int _id = 100;
+/// Önceki sürümün (v5) veritabanını oluşturur: telefonlarda şu an duran şema.
+Future<void> v5Olustur(String dosya, {required int dersId, required int o1, required int o2}) async {
+  await databaseFactoryFfi.deleteDatabase(dosya);
+  final bugun = DateTime.now();
+  final dun = bugun.subtract(const Duration(days: 1));
+  final db = await databaseFactoryFfi.openDatabase(dosya,
+      options: OpenDatabaseOptions(
+        version: 5,
+        onCreate: (d, _) async {
+          await d.execute('CREATE TABLE dersler (ders_id INTEGER PRIMARY KEY, ders_kodu TEXT NOT NULL, ders_adi TEXT NOT NULL)');
+          await d.execute('CREATE TABLE ogrenciler (ogrenci_id INTEGER PRIMARY KEY, ogrenci_no TEXT NOT NULL UNIQUE, ad_soyad TEXT NOT NULL, yuz_veri TEXT)');
+          await d.execute('''CREATE TABLE yoklamalar (id TEXT PRIMARY KEY, ders_id INTEGER NOT NULL, ders_kodu TEXT NOT NULL,
+            ogrenci_no TEXT NOT NULL, ad_soyad TEXT NOT NULL, zaman TEXT NOT NULL, gun TEXT NOT NULL,
+            senkron INTEGER NOT NULL DEFAULT 0, hata TEXT, UNIQUE (ders_id, ogrenci_no, gun))''');
+          await d.execute('CREATE INDEX yoklama_senkron ON yoklamalar (senkron)');
+          await d.execute('CREATE TABLE meta (anahtar TEXT PRIMARY KEY, deger TEXT)');
+          await d.execute('''CREATE TABLE gecmis (yoklama_id INTEGER PRIMARY KEY, ders_id INTEGER NOT NULL, ders_kodu TEXT NOT NULL,
+            ders_adi TEXT NOT NULL, ogrenci_id INTEGER NOT NULL, ogrenci_no TEXT NOT NULL, ad_soyad TEXT NOT NULL, tarih TEXT NOT NULL)''');
+          await d.execute('CREATE INDEX gecmis_ders ON gecmis (ders_id, tarih)');
+          await d.execute('CREATE INDEX gecmis_ogrenci ON gecmis (ogrenci_no)');
+          await d.execute('CREATE TABLE ders_ogrenci (ders_id INTEGER NOT NULL, ogrenci_no TEXT NOT NULL, PRIMARY KEY (ders_id, ogrenci_no))');
+          await d.execute('''CREATE TABLE oturumlar (ders_id INTEGER NOT NULL, ogrenci_no TEXT NOT NULL, ad_soyad TEXT NOT NULL,
+            gun TEXT NOT NULL, oturum INTEGER NOT NULL, zaman TEXT NOT NULL, PRIMARY KEY (ders_id, ogrenci_no, gun, oturum))''');
+          await d.execute('CREATE INDEX oturum_ders ON oturumlar (ders_id, gun)');
+          await d.execute('''CREATE TABLE ogrenilen_vektorler (id INTEGER PRIMARY KEY AUTOINCREMENT, ogrenci_no TEXT NOT NULL,
+            vektor TEXT NOT NULL, zaman TEXT NOT NULL)''');
+          await d.execute('CREATE INDEX ogrenilen_ogrenci ON ogrenilen_vektorler (ogrenci_no)');
 
-  SahteOturum ekle(String tarih, {bool acik = true, DateTime? kapanis}) {
-    final o = SahteOturum(++_id, tarih, acik: acik, kapanis: kapanis);
-    oturumlarListe.add(o);
-    return o;
-  }
-
-  void _kontrol() {
-    if (baglantiYok) throw ApiException('Sunucuya bağlanılamadı', baglanti: true);
-    if (dersYok) throw ApiException('Ders bulunamadı (ID: 1)', durumKodu: 404);
-  }
-
-  @override
-  Future<void> destekYokla() async {
-    if (baglantiYok) throw ApiException('Sunucuya bağlanılamadı', baglanti: true);
-    if (!destek) throw ApiException('Hata 404', durumKodu: 404);
-  }
-
-  @override
-  Future<OturumBilgi?> aktifOturum(int dersId) async {
-    _kontrol();
-    cagrilar.add('aktif');
-    final a = oturumlarListe.where((o) => o.acik).firstOrNull;
-    return a == null ? null : OturumBilgi(oturumId: a.id, tarih: a.tarih, acik: true);
-  }
-
-  @override
-  Future<List<OturumBilgi>> oturumlar(int dersId) async {
-    _kontrol();
-    cagrilar.add('liste');
-    return [
-      for (final o in oturumlarListe.reversed) OturumBilgi(oturumId: o.id, tarih: o.tarih, acik: o.acik),
-    ];
-  }
-
-  @override
-  Future<OturumBilgi> oturumAc(int dersId, String tarih, {String? baslik}) async {
-    _kontrol();
-    if (oturumlarListe.any((o) => o.acik)) throw ApiException('Bu derste zaten açık bir oturum var', durumKodu: 409);
-    cagrilar.add('ac $tarih');
-    final o = ekle(tarih);
-    return OturumBilgi(oturumId: o.id, tarih: o.tarih, acik: true);
-  }
-
-  @override
-  Future<void> oturumKapat(int oturumId) async {
-    _kontrol();
-    cagrilar.add('kapat $oturumId');
-    final o = oturumlarListe.firstWhere((o) => o.id == oturumId);
-    if (o.acik) {
-      o.acik = false;
-      o.kapanis = DateTime.now();
-    }
-  }
-
-  @override
-  Future<Map<String, (String, String)>> oturumaTopluYoklama(int oturumId, List<(String, DateTime)> kayitlar) async {
-    _kontrol();
-    cagrilar.add('bulk $oturumId');
-    final o = oturumlarListe.firstWhere((o) => o.id == oturumId);
-    final m = <String, (String, String)>{};
-    for (final (no, zaman) in kayitlar) {
-      if (!o.acik && o.kapanis != null && zaman.isAfter(o.kapanis!.add(const Duration(minutes: 3)))) {
-        m[no] = ('session_closed', 'Çekim zamanı oturum kapanış zamanından sonra.');
-      } else if (kayitli.isNotEmpty && !kayitli.contains(no)) {
-        m[no] = ('not_enrolled', 'Öğrenci bu derse kayıtlı değil.');
-      } else if (o.kayitlar.containsKey(no)) {
-        m[no] = ('already_present', 'Öğrenci bu oturumda zaten kayıtlı.');
-      } else {
-        o.kayitlar[no] = zaman;
-        m[no] = ('added', 'Yoklama eklendi.');
-      }
-    }
-    return m;
-  }
-
-  // Eski backend yolu (destek = false)
-  @override
-  Future<int> topluYoklama(int dersId, List<String> ogrenciNolari) async {
-    eskiBulk.add(ogrenciNolari);
-    return ogrenciNolari.length;
-  }
-
-  @override
-  Future<List<YoklamaKaydi>> bugunkuYoklama(int dersId) async => [
-        for (final l in eskiBulk)
-          for (final n in l)
-            YoklamaKaydi(
-              yoklamaId: 1,
-              ogrenciId: 1,
-              ogrenciNo: n,
-              adSoyad: n,
-              dersId: dersId,
-              dersKodu: '',
-              dersAdi: '',
-              tarih: DateTime.now(),
-            ),
-      ];
+          await d.insert('dersler', {'ders_id': dersId, 'ders_kodu': 'BIL301', 'ders_adi': 'İşletim'});
+          await d.insert('ogrenciler', {'ogrenci_id': o1, 'ogrenci_no': '2201', 'ad_soyad': 'Ali', 'yuz_veri': '{"v":1,"embeddings":[[1]]}'});
+          await d.insert('ogrenciler', {'ogrenci_id': o2, 'ogrenci_no': '2202', 'ad_soyad': 'Can'});
+          await d.insert('ders_ogrenci', {'ders_id': dersId, 'ogrenci_no': '2201'});
+          await d.insert('ders_ogrenci', {'ders_id': dersId, 'ogrenci_no': '2202'});
+          await d.insert('gecmis', {
+            'yoklama_id': 1, 'ders_id': dersId, 'ders_kodu': 'BIL301', 'ders_adi': 'İşletim',
+            'ogrenci_id': o1, 'ogrenci_no': '2201', 'ad_soyad': 'Ali', 'tarih': '2026-11-01',
+          });
+          Map<String, Object?> y(String id, String no, DateTime z, int senkron, {String? hata}) => {
+                'id': id, 'ders_id': dersId, 'ders_kodu': 'BIL301', 'ogrenci_no': no, 'ad_soyad': no,
+                'zaman': z.toIso8601String(), 'gun': isoTarih(z), 'senkron': senkron, 'hata': hata,
+              };
+          await d.insert('yoklamalar', y('a', '2201', bugun, 0)); // bekliyor (bugün)
+          await d.insert('yoklamalar', y('b', '2202', dun, 0)); // bekliyor (dün)
+          await d.insert('yoklamalar', y('c', '2201', dun, 1)); // gönderilmiş
+          await d.insert('yoklamalar', y('d', '2202', DateTime(2026, 11, 2), 2, hata: 'Sunucu reddetti')); // reddedilmiş
+          await d.insert('yoklamalar', y('e', '9999', bugun, 0)); // öğrencisi telefonda yok
+          await d.insert('oturumlar', {'ders_id': dersId, 'ogrenci_no': '2201', 'ad_soyad': 'Ali', 'gun': isoTarih(bugun), 'oturum': 1, 'zaman': bugun.toIso8601String()});
+          await d.insert('oturumlar', {'ders_id': dersId, 'ogrenci_no': '2202', 'ad_soyad': 'Can', 'gun': '2026-11-20', 'oturum': 3, 'zaman': '2026-11-20T10:00:00'});
+          await d.insert('ogrenilen_vektorler', {'ogrenci_no': '2201', 'vektor': '[0.1,0.2]', 'zaman': 'z'});
+          await d.insert('meta', {'anahtar': 'son_cekim', 'deger': bugun.toIso8601String()});
+          await d.insert('meta', {'anahtar': 'oturum_bitti:$dersId:2026-11-20', 'deger': '3'});
+        },
+      ));
+  await db.close();
 }
 
 void main() {
-  final simdi = DateTime.now();
-  final bugun = isoTarih(simdi);
-  final dun = simdi.subtract(const Duration(days: 1));
-  final evvelsi = simdi.subtract(const Duration(days: 2));
+  setUpAll(sqfliteFfiInit);
 
-  YerelYoklama yy(String no, {DateTime? zaman, int dersId = 1}) =>
-      YerelYoklama(dersId: dersId, dersKodu: 'X', ogrenciNo: no, adSoyad: no, zaman: zaman ?? simdi);
+  test('v5 → v6: veriler taşınır, gönderilmemiş yoklamalar kaybolmaz, sonra sunucuya gider', () async {
+    final s = SahteSunucu();
+    final dersId = s.dersVer('BIL301', 'İşletim');
+    final o1 = s.ogrenciVer('2201', 'Ali');
+    final o2 = s.ogrenciVer('2202', 'Can');
+    s.kayitlar[(dersId, o1)] = 1;
+    s.kayitlar[(dersId, o2)] = 2;
 
-  test('saat dilimi ofsetli ISO zaman', () {
-    final z = isoZamanOfsetli(DateTime(2026, 12, 6, 9, 15, 20));
-    expect(z, startsWith('2026-12-06T09:15:20'));
-    expect(RegExp(r'[+-]\d\d:\d\d$').hasMatch(z), isTrue);
+    final dosya = p.join(await databaseFactoryFfi.getDatabasesPath(), 'v5_tasima_test.db');
+    await v5Olustur(dosya, dersId: dersId, o1: o1, o2: o2);
+    final db = await YerelDb.ac(factory: databaseFactoryFfi, yol: dosya);
+
+    expect((await db.dersler()).single.dersKodu, 'BIL301');
+    expect((await db.ogrenciler()).map((o) => o.ogrenciNo), ['2201', '2202']);
+    expect((await db.dersOgrencileri(dersId)).length, 2);
+    expect((await db.ogrenilenler())['2201']!.single, [0.1, 0.2]);
+    expect(await db.metaOku('son_cekim'), isNull, reason: 'ilk açılışta tam senkron istensin');
+    expect(await db.metaOku('oturum_bitti:$dersId:2026-11-20'), '3');
+
+    // Bekleyen 2 yoklama: gün başına bir (kapalı) oturum + yoklama, sonra oturumlar kapatılır.
+    final bekleyen = await db.islemler();
+    expect(bekleyen.map((i) => i.tur), ['oturum_ac', 'yoklama', 'oturum_ac', 'yoklama', 'oturum_kapat', 'oturum_kapat']);
+    final liste = await db.kayitlar(dersId: dersId);
+    expect(liste.length, 2);
+    expect(liste.every((k) => k.bekliyor), isTrue);
+    // Reddedilmiş + öğrencisi olmayan kayıt: listede görünür, gönderilmez.
+    final red = await db.islemler(durum: 2);
+    expect(red.length, 2);
+    expect(red.map((r) => r.veri['ogrenciNo']).toSet(), {'2202', '9999'});
+    // Başta/ortada/sonda arşivi Excel'de kalır.
+    final ex = await db.oturumKayitlari(dersId);
+    expect(ex.map((x) => '${x.ogrenciNo}|${x.gun}|${x.oturum}'), contains('2202|2026-11-20|3'));
+    // Eski tablolar gitti.
+    final tablolar = (await db.ham.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table'")).map((r) => r['name']).toSet();
+    expect(tablolar.intersection({'gecmis', 'yoklamalar', 'oturumlar', 'v5_dersler'}), isEmpty);
+    expect(tablolar, containsAll(['hocalar', 'dersler', 'ogrenciler', 'ders_ogrenci', 'yoklama_oturumlari', 'yoklama']));
+
+    // Senkron: iki gün için iki oturum, iki yoklama; oturumlar kapalı.
+    final api = SahteApi(s);
+    final g = await Senkron(api, db).gonder();
+    expect((g.gonderilen, g.reddedilen, g.ertelenen), (6, 0, 0));
+    expect(s.oturumlar.length, 2);
+    expect(s.oturumlar.values.every((o) => !o.acik && o.baslik == 'Gezici yoklama (telefon)'), isTrue);
+    expect(s.yoklamalar.values.map((y) => y.tarih).toSet(),
+        {isoTarih(DateTime.now()), isoTarih(DateTime.now().subtract(const Duration(days: 1)))});
+    await Senkron(api, db).cek();
+    final sonra = await db.kayitlar(dersId: dersId);
+    expect(sonra.length, 2);
+    expect(sonra.every((k) => !k.bekliyor && k.yoklamaId > 0), isTrue);
+    await db.kapat();
+    await databaseFactoryFfi.deleteDatabase(dosya);
   });
 
-  test('eski backend (oturum yok): eski bulk_scan yoluna döner', () async {
-    final api = SahteOturumApi(destek: false);
-    final s = await OturumluSyncUzak(api).gonder([yy('2201'), yy('2202', zaman: dun)]);
-    expect(api.eskiBulk, [
-      ['2201'],
-    ]);
-    expect(s.kabul.length, 1);
-    expect(s.ertelendi.length, 1); // eski backend'de önceki gün gönderilemez
-    expect(OturumluSyncUzak.destekliyor(api.baseUrl), isFalse);
-  });
+  test('eski tek dosya (pomegranate.db) ilk giriş yapan hocaya bir kez taşınır, yedeği alınır', () async {
+    SharedPreferences.setMockInitialValues({});
+    final dir = await databaseFactoryFfi.getDatabasesPath();
+    for (final f in ['pomegranate.db', 'pomegranate_v5_yedek.db', 'pomegranate_h1.db', 'pomegranate_h2.db']) {
+      await databaseFactoryFfi.deleteDatabase(p.join(dir, f));
+    }
+    await v5Olustur(p.join(dir, 'pomegranate.db'), dersId: 7, o1: 11, o2: 12);
+    final k = YoklamaKuyrugu.instance;
 
-  test('BAYAT OTURUM: dünden açık kalan oturum kapatılır, bugünün kaydı bugünün yeni oturumuna gider', () async {
-    final api = SahteOturumApi();
-    final eski = api.ekle(isoTarih(dun)); // eski uçların açıp bıraktığı oturum
-    eski.kayitlar['2201'] = dun; // dün gelmişti
-    final s = await OturumluSyncUzak(api).gonder([yy('2201'), yy('2202')]);
-    expect(eski.acik, isFalse);
-    expect(eski.kayitlar.keys, ['2201']); // dünkü kayıt silinmedi
-    final yeni = api.oturumlarListe.last;
-    expect(yeni.tarih, bugun);
-    expect(yeni.acik, isTrue); // gün içinde gelecek kayıtlar için açık kalır
-    expect(yeni.kayitlar.keys.toSet(), {'2201', '2202'}); // dün gelen bugün de yazıldı
-    expect(s.kabul.length, 2);
-    expect(api.cagrilar, ['aktif', 'kapat ${eski.id}', 'ac $bugun', 'bulk ${yeni.id}']);
-  });
+    await k.yukle(hoca: Hoca(hocaId: 1, adSoyad: 'Ayşe', kullaniciAdi: 'ayse'), factory: databaseFactoryFfi);
+    expect(File(p.join(dir, 'pomegranate_v5_yedek.db')).existsSync(), isTrue);
+    expect((await k.dersler()).single.dersId, 7);
+    expect(k.bekleyenSayisi, 6);
+    expect(k.reddedilen.length, 2);
 
-  test('bugünün açık oturumu varsa ona gider; yeni oturum açılmaz, kapatılmaz', () async {
-    final api = SahteOturumApi();
-    final o = api.ekle(bugun)..kayitlar['2201'] = simdi;
-    final s = await OturumluSyncUzak(api).gonder([yy('2201'), yy('2202')]);
-    expect(api.oturumlarListe.length, 1);
-    expect(o.acik, isTrue);
-    expect(s.kabul.length, 2); // 2201 already_present da kabul
-    expect(api.cagrilar, ['aktif', 'bulk ${o.id}']);
-  });
+    // Başka hoca: boş veritabanı, taşıma tekrar olmaz.
+    await k.yukle(hoca: Hoca(hocaId: 2, adSoyad: 'Mehmet', kullaniciAdi: 'mehmet'), factory: databaseFactoryFfi);
+    expect(await k.dersler(), isEmpty);
+    expect(k.bekleyenSayisi, 0);
 
-  test('derse kayıtlı olmayan / bulunamayan öğrenci reddedilir, diğerleri kabul', () async {
-    final api = SahteOturumApi(kayitli: {'2201'});
-    final s = await OturumluSyncUzak(api).gonder([yy('2201'), yy('9999')]);
-    expect(s.kabul.length, 1);
-    expect(s.red.values.single, contains('kayıtlı değil'));
-  });
-
-  test('ÖNCEKİ GÜN: o günün (kapalı) oturumu varsa kayıt ona çekim zamanıyla gider', () async {
-    final api = SahteOturumApi();
-    final o = api.ekle(isoTarih(dun), acik: false, kapanis: dun.add(const Duration(hours: 1)));
-    final s = await OturumluSyncUzak(api).gonder([yy('2201', zaman: dun)]);
-    expect(o.kayitlar.keys, ['2201']);
-    expect(s.kabul.length, 1);
-    expect(api.oturumlarListe.length, 1); // yeni oturum açılmadı
-  });
-
-  test('ÖNCEKİ GÜN: o güne oturum yoksa kısa oturum açılır, gönderilir, kapatılır; sonra bugün', () async {
-    final api = SahteOturumApi();
-    final s = await OturumluSyncUzak(api).gonder([yy('2201', zaman: evvelsi), yy('2202')]);
-    expect(s.kabul.length, 2);
-    final gec = api.oturumlarListe.firstWhere((o) => o.tarih == isoTarih(evvelsi));
-    expect(gec.acik, isFalse);
-    expect(gec.kayitlar.keys, ['2201']);
-    final bugunku = api.oturumlarListe.firstWhere((o) => o.tarih == bugun);
-    expect(bugunku.acik, isTrue);
-    expect(bugunku.kayitlar.keys, ['2202']);
-  });
-
-  test('ÖNCEKİ GÜN: oturum kayıttan önce kapanmışsa kısa oturum açılır', () async {
-    final api = SahteOturumApi();
-    final erken = api.ekle(isoTarih(dun), acik: false, kapanis: dun.subtract(const Duration(hours: 2)));
-    final s = await OturumluSyncUzak(api).gonder([yy('2201', zaman: dun)]);
-    expect(erken.kayitlar, isEmpty);
-    expect(s.kabul.length, 1);
-    expect(api.oturumlarListe.length, 2);
-    expect(api.oturumlarListe.last.acik, isFalse);
-  });
-
-  test('ÖNCEKİ GÜN: derste bugünün açık oturumu varken o güne oturum açılamaz → kayıt bekler (kaybolmaz)', () async {
-    final api = SahteOturumApi();
-    final b = api.ekle(bugun);
-    final s = await OturumluSyncUzak(api).gonder([yy('2201', zaman: dun), yy('2202')]);
-    expect(s.ertelendi.length, 1);
-    expect(s.kabul.length, 1);
-    expect(b.acik, isTrue); // bugünkü oturuma dokunulmadı
-    expect(b.kayitlar.keys, ['2202']);
-  });
-
-  test('bağlantı yoksa hiçbir şey kabul/red edilmez', () async {
-    final api = SahteOturumApi(baglantiYok: true);
-    final s = await OturumluSyncUzak(api).gonder([yy('2201')]);
-    expect(s.baglantiKoptu, isTrue);
-    expect(s.kabul, isEmpty);
-    expect(s.red, isEmpty);
-  });
-
-  test('ders sunucuda yoksa o dersin kayıtları reddedilir', () async {
-    final api = SahteOturumApi(dersYok: true);
-    final s = await OturumluSyncUzak(api).gonder([yy('2201')]);
-    expect(s.red.values.single, contains('Ders bulunamadı'));
-  });
-
-  test('sync sonrası ikinci gün: kendi açtığı dünkü oturum kapanır, bugüne yeni oturum açılır', () async {
-    final api = SahteOturumApi();
-    final uzak = OturumluSyncUzak(api);
-    // 1. gün (oturum yok → açar, açık bırakır)
-    await uzak.gonder([yy('2201', zaman: dun)]);
-    final birinci = api.oturumlarListe.single;
-    expect(birinci.tarih, isoTarih(dun));
-    expect(birinci.acik, isFalse); // dünün kaydı geç gönderildi: kısa oturum kapatıldı
-    // Bugün
-    final s = await uzak.gonder([yy('2201')]);
-    expect(s.kabul.length, 1);
-    expect(api.oturumlarListe.last.tarih, bugun);
-    expect(api.oturumlarListe.last.kayitlar.keys, ['2201']);
+    // İlk hoca geri gelince verisi duruyor.
+    await k.yukle(hoca: Hoca(hocaId: 1, adSoyad: 'Ayşe', kullaniciAdi: 'ayse'), factory: databaseFactoryFfi);
+    expect(k.bekleyenSayisi, 6);
+    await k.kapat();
   });
 }

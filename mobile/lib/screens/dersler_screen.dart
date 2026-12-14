@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../kuyruk.dart';
@@ -6,7 +8,7 @@ import '../theme/app_theme.dart';
 import '../widgets/nar_widgets.dart';
 import 'ders_detay_screen.dart';
 
-/// 1 · Dersler — telefondaki veritabanından okur. Ders eklemek için sunucu gerekir (POST /courses).
+/// 1 · Dersler — telefondaki veritabanından okur. Ders internetsiz de eklenebilir; sunucuya senkronda gider.
 class DerslerScreen extends StatefulWidget {
   const DerslerScreen({super.key});
 
@@ -35,6 +37,7 @@ class _DerslerScreenState extends State<DerslerScreen> {
 
   /// Sadece telefondaki veritabanından okur; sunucuyu beklemez.
   Future<void> _yukle() async {
+    if (!_kuyruk.acik) return;
     final d = await _kuyruk.dersler();
     final bugun = await _kuyruk.kayitlar(gun: DateTime.now());
     if (!mounted) return;
@@ -140,7 +143,13 @@ class _DersKarti extends StatelessWidget {
             const SizedBox(width: 14),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(ders.dersKodu, style: NarText.mono(12, color: c.muted)),
+                Row(children: [
+                  Text(ders.dersKodu, style: NarText.mono(12, color: c.muted)),
+                  if (ders.yerel) ...[
+                    const SizedBox(width: 8),
+                    Rozet('Sunucuya gitmedi', renk: c.muted, zemin: c.chip),
+                  ],
+                ]),
                 const SizedBox(height: 3),
                 Text(ders.dersAdi,
                     maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: c.text)),
@@ -190,9 +199,10 @@ class _DersEkleSheetState extends State<_DersEkleSheet> {
       _hata = null;
     });
     try {
-      // Ders eklemek sunucu ister (ders numarasını sunucu verir); sonra telefona da yazılır.
-      final d = await apiOf(context).dersEkle(_kod.text.trim(), _ad.text.trim());
-      await YoklamaKuyrugu.instance.dersEklendi(d);
+      // Önce telefona yazılır (internet gerekmez); sunucuya senkronda gider ve gerçek numarasını alır.
+      final api = apiOf(context);
+      await YoklamaKuyrugu.instance.dersEkle(_kod.text.trim(), _ad.text.trim());
+      unawaited(YoklamaKuyrugu.instance.gonder(api).then((_) {}, onError: (_) {}));
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
       // Örn. "Bu ders koduna ait bir ders zaten var: BİL 301"

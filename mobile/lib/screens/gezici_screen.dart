@@ -80,7 +80,8 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
 
   final AkisTespit _tespit = AkisTespit();
   FaceService? _yuz;
-  late final ApiClient _api;
+  /// Her seferinde güncel token'la (yoklama sırasında tekrar giriş yapılmış olabilir).
+  ApiClient get _api => apiOf(context);
   final _kuyruk = YoklamaKuyrugu.instance;
 
   List<Ogrenci> _ogrenciler = [];
@@ -105,7 +106,8 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
 
   /// Seçili oturumda VAR yazılmış öğrenciler. Oturum değişince yenisiyle değiştirilir.
   Set<String> _isaretlenen = {};
-  int _sayi = 0; // bu ders için bugün (sunucuya giden) VAR sayısı
+  int _sayi = 0; // bu ders için bugün en az bir oturumda VAR yazılan öğrenci sayısı
+  Set<String> _bugunkuler = {};
   Timer? _gonderZamanlayici;
 
   /// Bir kare işlenirken gelen kareler atılır (gecikme birikmesin).
@@ -164,14 +166,14 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
   }
 
   Future<void> _baslat() async {
-    _api = apiOf(context);
     // Öğrenciler ve bugünkü sayı: telefondaki veritabanından (kiosk ile aynı kaynak).
     try {
       final (adaylar, _) = await _kuyruk.kioskAdaylari(widget.ders.dersId);
       _ogrenciler = adaylar;
       _ogrenciMap = {for (final o in adaylar) o.ogrenciNo: o};
       _adaylar = AdayVektor.hazirla(adaylar, ogrenilen: await _kuyruk.ogrenilenler());
-      _sayi = (await _kuyruk.kayitlar(dersId: widget.ders.dersId, gun: DateTime.now())).length;
+      _bugunkuler = {for (final k in await _kuyruk.kayitlar(dersId: widget.ders.dersId, gun: DateTime.now())) k.ogrenciNo};
+      _sayi = _bugunkuler.length;
       // Bitirilmemiş ilk oturumdan başla (hepsi bittiyse sonuncu).
       _oturumSayilari = await _kuyruk.oturumSayilari(widget.ders.dersId, DateTime.now());
       _biten = await _kuyruk.bitenOturum(widget.ders.dersId, DateTime.now());
@@ -442,20 +444,20 @@ class _GeziciScreenState extends State<GeziciScreen> with WidgetsBindingObserver
     }
   }
 
-  /// Öğrenciyi seçili oturuma yazar. Bugün ilk görülüşüyse sunucuya gidecek günlük VAR'ı da
-  /// telefona yazar ve birkaç saniye içinde göndermeyi dener.
+  /// Öğrenciyi seçili oturuma yazar (telefona; oturum yoksa açılır) ve birkaç saniye içinde
+  /// sunucuya göndermeyi dener. İnternet yoksa kayıt telefonda bekler.
   Future<void> _isaretle(Ogrenci o) async {
     final oturum = _oturum;
     final kume = _isaretlenen;
     if (!kume.add(o.ogrenciNo)) return;
     try {
-      if (await _kuyruk.oturumEkle(widget.ders, o, oturum) && mounted) {
-        setState(() => _oturumSayilari[oturum] = (_oturumSayilari[oturum] ?? 0) + 1);
+      if (await _kuyruk.oturumaYaz(widget.ders, o, oturum) && mounted) {
+        setState(() {
+          _oturumSayilari[oturum] = (_oturumSayilari[oturum] ?? 0) + 1;
+          if (_bugunkuler.add(o.ogrenciNo)) _sayi++;
+        });
         unawaited(HapticFeedback.mediumImpact());
         _sesCal();
-      }
-      if (!await _kuyruk.bugunVar(widget.ders.dersId, o.ogrenciNo) && await _kuyruk.ekle(widget.ders, o)) {
-        if (mounted) setState(() => _sayi++);
         _gonderZamanlayici ??= Timer(const Duration(seconds: 3), () {
           _gonderZamanlayici = null;
           unawaited(_kuyruk.gonder(_api).then((_) {}, onError: (_) {}));

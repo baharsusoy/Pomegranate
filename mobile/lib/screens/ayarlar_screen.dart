@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 
 import '../api/api_client.dart';
+import '../auth/hesap.dart';
 import '../kuyruk.dart';
 import '../models/models.dart';
 import '../settings.dart';
 import '../theme/app_theme.dart';
 import '../widgets/nar_widgets.dart';
+import 'giris_screen.dart';
 
 /// 7 · Ayarlar — sunucu adresi, bağlantı testi (/actuator/health), eşleşme eşiği,
 /// yüz verilerini yenile (GET /students), canlılık kontrolü, tek tuş senkronizasyon (SQLite ↔ sunucu) ve tema (varsayılan Hibrit).
@@ -30,6 +32,7 @@ class _AyarlarScreenState extends State<AyarlarScreen> {
   void initState() {
     super.initState();
     _kuyruk.addListener(_kuyrukDegisti);
+    Hesap.instance.addListener(_kuyrukDegisti);
     _vektorSay();
   }
 
@@ -46,6 +49,7 @@ class _AyarlarScreenState extends State<AyarlarScreen> {
   @override
   void dispose() {
     _kuyruk.removeListener(_kuyrukDegisti);
+    Hesap.instance.removeListener(_kuyrukDegisti);
     _url.dispose();
     super.dispose();
   }
@@ -84,12 +88,141 @@ class _AyarlarScreenState extends State<AyarlarScreen> {
 
   /// Telefondaki öğrencilerden yüzü kayıtlı olanların sayısı.
   Future<void> _vektorSay() async {
+    if (!_kuyruk.acik) return;
     final l = await _kuyruk.ogrenciler();
     if (!mounted) return;
     setState(() {
       _vektorSayisi = l.where((o) => o.vektor != null).length;
       _sonEsitleme = _kuyruk.onbellekZamani;
     });
+  }
+
+  Future<void> _cikis() async {
+    final n = _kuyruk.bekleyenSayisi;
+    if (!await onayla(
+      context,
+      'Çıkış yap',
+      n > 0
+          ? 'Sunucuya gönderilmemiş $n değişiklik var. Telefondan silinmez; aynı hesapla tekrar girince gönderilir. Çıkılsın mı?'
+          : 'Telefondaki veriler silinmez; aynı hesapla tekrar girince kaldığın yerden devam edersin.',
+      evet: 'Çıkış yap',
+    )) {
+      return;
+    }
+    // Önce hesap (ekranlar kapanır), sonra veritabanı.
+    await Hesap.instance.cikis();
+    await _kuyruk.kapat();
+  }
+
+  Future<void> _sifreDegistir() async {
+    final mevcut = TextEditingController(), yeni = TextEditingController();
+    final tamam = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: context.nar.sheetBg,
+        title: Text('Şifre değiştir', style: NarText.display(20, color: context.nar.text)),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          TextField(controller: mevcut, obscureText: true, decoration: const InputDecoration(labelText: 'Mevcut şifre')),
+          const SizedBox(height: 8),
+          TextField(controller: yeni, obscureText: true, decoration: const InputDecoration(labelText: 'Yeni şifre (en az 6)')),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Vazgeç')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Değiştir')),
+        ],
+      ),
+    );
+    final m = mevcut.text, y = yeni.text;
+    mevcut.dispose();
+    yeni.dispose();
+    if (tamam != true || !mounted) return;
+    if (y.length < 6) {
+      hataGoster(context, 'Yeni şifre en az 6 karakter olmalı');
+      return;
+    }
+    try {
+      await apiOf(context).sifreDegistir(m, y);
+      if (mounted) bilgiGoster(context, 'Şifren değiştirildi');
+    } catch (e) {
+      if (mounted) hataGoster(context, cevrimiciHata(e, 'Şifre değiştirmek'));
+    }
+  }
+
+  void _reddedilenleriGoster() {
+    final c = context.nar;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => FractionallySizedBox(
+        heightFactor: 0.7,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+            child: Text('Sunucunun kabul etmedikleri', style: NarText.display(22, color: c.text)),
+          ),
+          Expanded(
+            child: ListView.separated(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+              itemCount: _kuyruk.reddedilen.length,
+              separatorBuilder: (_, __) => Divider(height: 1, color: c.line),
+              itemBuilder: (_, i) {
+                final r = _kuyruk.reddedilen[i];
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(r.aciklama, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: c.text)),
+                    const SizedBox(height: 2),
+                    Text(r.hata ?? '', style: TextStyle(fontSize: 13, color: c.err)),
+                  ]),
+                );
+              },
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  Widget _hesapKarti(NarColors c) {
+    final h = Hesap.instance.hoca;
+    final gecerli = Hesap.instance.tokenGecerli;
+    final bitis = Hesap.instance.tokenBitis;
+    String iki(int n) => n.toString().padLeft(2, '0');
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        decoration: BoxDecoration(color: c.chip, borderRadius: BorderRadius.circular(16)),
+        child: Row(children: [
+          Avatar(basHarfler(h?.adSoyad ?? '?')),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(h?.adSoyad ?? '', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: c.text)),
+              const SizedBox(height: 2),
+              Text('${h?.kullaniciAdi ?? ''}${h?.admin == true ? ' · Yönetici' : ''}', style: NarText.mono(12, color: c.muted)),
+              const SizedBox(height: 2),
+              Text(
+                gecerli
+                    ? 'Oturum ${bitis == null ? 'açık' : '${tarihOrta(bitis)} ${iki(bitis.hour)}:${iki(bitis.minute)}\'e kadar geçerli'}'
+                    : 'Oturumun süresi doldu · senkron için tekrar giriş yap',
+                style: TextStyle(fontSize: 12, color: gecerli ? c.muted : c.err),
+              ),
+            ]),
+          ),
+        ]),
+      ),
+      const SizedBox(height: 8),
+      Wrap(spacing: 8, runSpacing: 4, children: [
+        if (!gecerli)
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: c.brightButton, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+            onPressed: () => tekrarGirisYap(context),
+            child: const Text('Tekrar giriş yap', style: TextStyle(color: Colors.white)),
+          ),
+        TextButton(onPressed: _sifreDegistir, child: Text('Şifre değiştir', style: TextStyle(color: c.accent))),
+        TextButton(onPressed: _cikis, child: Text('Çıkış yap', style: TextStyle(color: c.danger))),
+      ]),
+    ]);
   }
 
   @override
@@ -113,6 +246,12 @@ class _AyarlarScreenState extends State<AyarlarScreen> {
       ),
       Expanded(
         child: ListView(padding: const EdgeInsets.fromLTRB(20, 20, 20, 24), children: [
+          const BolumBasligi('Hesap'),
+          const SizedBox(height: 10),
+          _hesapKarti(c),
+          const SizedBox(height: 22),
+          Divider(height: 1, color: c.line),
+          const SizedBox(height: 22),
           const BolumBasligi('Sunucu'),
           const SizedBox(height: 10),
           TextField(
@@ -235,22 +374,16 @@ class _AyarlarScreenState extends State<AyarlarScreen> {
           const BolumBasligi('Senkronizasyon'),
           const SizedBox(height: 10),
           _SyncKarti(
-            bekleyen: _kuyruk.hepsi.length,
-            eskiBekleyen: _kuyruk.eskilerGonderilebilir ? 0 : _kuyruk.gunuGecmis.length,
-            reddedilen: _kuyruk.reddedilen.length,
+            bekleyen: _kuyruk.acik ? _kuyruk.bekleyenSayisi : 0,
+            reddedilen: _kuyruk.acik ? _kuyruk.reddedilen.length : 0,
             sonSync: _kuyruk.sonSync,
             onbellek: _kuyruk.onbellekZamani,
             gonderiliyor: _kuyruk.gonderiyor || _kuyruk.senkronizeEdiliyor,
             onSync: _senkronize,
-            onEskileriSil: () async {
-              if (await onayla(context, 'Eski yoklamaları sil',
-                  'Önceki günlerden kalan ${_kuyruk.gunuGecmis.length} yoklama telefondan silinsin mi? Sunucuya hiç gitmeyecekler.')) {
-                await _kuyruk.gunuGecmisleriSil();
-              }
-            },
+            onReddedilenleriGor: _reddedilenleriGoster,
             onReddedilenleriSil: () async {
               if (await onayla(context, 'Reddedilenleri sil',
-                  'Sunucunun kabul etmediği ${_kuyruk.reddedilen.length} yoklama telefondan silinsin mi?')) {
+                  'Sunucunun kabul etmediği ${_kuyruk.reddedilen.length} değişiklik listeden silinsin mi? Sunucuya hiç gitmeyecekler.')) {
                 await _kuyruk.reddedilenleriSil();
               }
             },
@@ -274,20 +407,19 @@ class _AyarlarScreenState extends State<AyarlarScreen> {
 class _SyncKarti extends StatelessWidget {
   const _SyncKarti({
     required this.bekleyen,
-    required this.eskiBekleyen,
     required this.reddedilen,
     required this.sonSync,
     required this.onbellek,
     required this.gonderiliyor,
     required this.onSync,
-    required this.onEskileriSil,
+    required this.onReddedilenleriGor,
     required this.onReddedilenleriSil,
   });
 
-  final int bekleyen, eskiBekleyen, reddedilen;
+  final int bekleyen, reddedilen;
   final DateTime? sonSync, onbellek;
   final bool gonderiliyor;
-  final VoidCallback onSync, onEskileriSil, onReddedilenleriSil;
+  final VoidCallback onSync, onReddedilenleriGor, onReddedilenleriSil;
 
   String _zaman(DateTime d) => '${tarihOrta(d)} ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
 
@@ -301,8 +433,8 @@ class _SyncKarti extends StatelessWidget {
             : 'Henüz senkronize edilmedi';
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Text(
-        'Dersler, öğrenciler ve yoklama geçmişi telefondaki veritabanında (SQLite) durur. Uygulama sunucu kapalıyken de '
-        'açılır ve yoklama alır; tek tuşla sunucuyla eşitlenir.',
+        'Dersler, öğrenciler, oturumlar ve yoklamalar telefondaki veritabanında (SQLite) durur. Sunucu kapalıyken de '
+        'ders ekleyebilir, öğrenci kaydedebilir ve yoklama alabilirsin; değişiklikler sırayla sunucuya gider.',
         style: TextStyle(fontSize: 13, height: 1.4, color: c.muted),
       ),
       const SizedBox(height: 10),
@@ -313,7 +445,7 @@ class _SyncKarti extends StatelessWidget {
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(
-                bekleyen == 0 ? 'Bekleyen yoklama yok' : '$bekleyen yoklama gönderilmeyi bekliyor',
+                bekleyen == 0 ? 'Bekleyen değişiklik yok' : '$bekleyen değişiklik gönderilmeyi bekliyor',
                 style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: c.text),
               ),
               const SizedBox(height: 2),
@@ -336,31 +468,35 @@ class _SyncKarti extends StatelessWidget {
           ),
         ]),
       ),
-      if (eskiBekleyen > 0)
-        _Uyari(
-          metin: '$eskiBekleyen yoklama önceki günlerden. Sunucuya toplu sync eklenince kendi tarihleriyle gönderilecek.',
-          renk: c.muted,
-          zemin: c.chip,
-          eylem: 'Sil',
-          onEylem: onEskileriSil,
-        ),
       if (reddedilen > 0)
         _Uyari(
-          metin: '$reddedilen yoklamayı sunucu kabul etmedi (ör. öğrenci ya da ders silinmiş).',
+          metin: '$reddedilen değişikliği sunucu kabul etmedi (ör. ders başka öğretmenin, öğrenci silinmiş).',
           renk: c.err,
           zemin: c.errBg,
-          eylem: 'Sil',
-          onEylem: onReddedilenleriSil,
+          eylem: 'Gör',
+          onEylem: onReddedilenleriGor,
+          eylem2: 'Sil',
+          onEylem2: onReddedilenleriSil,
         ),
     ]);
   }
 }
 
 class _Uyari extends StatelessWidget {
-  const _Uyari({required this.metin, required this.renk, required this.zemin, required this.eylem, required this.onEylem});
+  const _Uyari({
+    required this.metin,
+    required this.renk,
+    required this.zemin,
+    required this.eylem,
+    required this.onEylem,
+    this.eylem2,
+    this.onEylem2,
+  });
   final String metin, eylem;
+  final String? eylem2;
   final Color renk, zemin;
   final VoidCallback onEylem;
+  final VoidCallback? onEylem2;
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -371,6 +507,8 @@ class _Uyari extends StatelessWidget {
           child: Row(children: [
             Expanded(child: Text(metin, style: TextStyle(fontSize: 13, color: renk))),
             TextButton(onPressed: onEylem, child: Text(eylem, style: TextStyle(color: renk, fontWeight: FontWeight.w600))),
+            if (eylem2 != null)
+              TextButton(onPressed: onEylem2, child: Text(eylem2!, style: TextStyle(color: renk, fontWeight: FontWeight.w600))),
           ]),
         ),
       );

@@ -38,6 +38,7 @@ class _OgrencilerScreenState extends State<OgrencilerScreen> {
 
   /// Sadece telefondaki veritabanından okur.
   Future<void> _yukle() async {
+    if (!_kuyruk.acik) return;
     final l = await _kuyruk.ogrenciler();
     if (mounted) setState(() => _liste = l);
   }

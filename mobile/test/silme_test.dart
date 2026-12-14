@@ -1,97 +1,90 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pomegranate_mobile/api/api_client.dart';
-import 'package:pomegranate_mobile/models/models.dart';
+import 'package:pomegranate_mobile/kuyruk.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-/// Ders/öğrenci silmeyi denemek için sahte API. [yeni]: oturum destekli backend (bağlı kayıtları
-/// kendisi siler); false: eski backend (yoklaması olan ders/öğrenci foreign key yüzünden silinmez).
-class SahteSilmeApi extends ApiClient {
-  SahteSilmeApi({required this.yeni, this.yoklamaSayisi = 2}) : super('http://silme');
-  final bool yeni;
-  int yoklamaSayisi;
-  final cagrilar = <String>[];
-
-  YoklamaKaydi _k(int id) => YoklamaKaydi(
-      yoklamaId: id,
-      ogrenciId: 7,
-      ogrenciNo: '2201',
-      adSoyad: 'Ali',
-      dersId: 1,
-      dersKodu: 'X',
-      dersAdi: 'X',
-      tarih: DateTime(2026, 12, 1));
-
-  @override
-  Future<dynamic> dersSil(int dersId) async {
-    cagrilar.add('ders sil');
-    if (!yeni && yoklamaSayisi > 0) throw ApiException('foreign key', durumKodu: 500);
-    if (yeni) {
-      final n = yoklamaSayisi;
-      yoklamaSayisi = 0;
-      return {'status': 'success', 'silinenYoklamaSayisi': n};
-    }
-    return {'status': 'success'};
-  }
-
-  @override
-  Future<List<YoklamaKaydi>> dersGecmisi(int dersId) async => [for (var i = 0; i < yoklamaSayisi; i++) _k(i + 1)];
-
-  @override
-  Future<List<YoklamaKaydi>> ogrenciGecmisi(String no) async => [for (var i = 0; i < yoklamaSayisi; i++) _k(i + 1)];
-
-  @override
-  Future<void> yoklamaSil(int yoklamaId) async {
-    cagrilar.add('yoklama sil');
-    yoklamaSayisi--;
-  }
-
-  @override
-  Future<void> ogrenciSilNo(String ogrenciNo) async {
-    cagrilar.add('ogrenci sil no');
-    if (!yeni) throw ApiException('Hata 404', durumKodu: 404);
-  }
-
-  @override
-  Future<void> ogrenciSil(int ogrenciId) async {
-    cagrilar.add('ogrenci sil id');
-    if (yoklamaSayisi > 0) throw ApiException('foreign key', durumKodu: 500);
-  }
-}
+import 'sahte_sunucu.dart';
 
 void main() {
-  final ali = Ogrenci(ogrenciId: 7, ogrenciNo: '2201', adSoyad: 'Ali');
+  late SahteSunucu s;
+  late SahteApi api;
+  final k = YoklamaKuyrugu.instance;
 
-  test('yeni backend: ders tek istekte silinir, sayıyı sunucu söyler', () async {
-    final api = SahteSilmeApi(yeni: true);
-    expect(await api.dersSilTumuyle(1), 2);
-    expect(api.cagrilar, ['ders sil']);
+  setUpAll(sqfliteFfiInit);
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    s = SahteSunucu();
+    api = SahteApi(s);
+    await k.yukle(hoca: s.hocalar[1]!, factory: databaseFactoryFfi, yol: inMemoryDatabasePath);
   });
 
-  test('eski backend: foreign key reddi → önce yoklamalar tek tek, sonra ders', () async {
-    final api = SahteSilmeApi(yeni: false);
-    expect(await api.dersSilTumuyle(1), 2);
-    expect(api.cagrilar, ['ders sil', 'yoklama sil', 'yoklama sil', 'ders sil']);
+  tearDown(() => k.kapat());
+
+  test('telefonda oluşturulup gönderilmemiş ders internetsiz silinir, bekleyen işlemleri de gider', () async {
+    api.baglantiYok = true;
+    final d = await k.dersEkle('YEREL', 'Yerel ders');
+    final o = await k.ogrenciKaydet('1', 'Bir', null);
+    await k.oturumaYaz(d, o, 1);
+    expect(k.bekleyenSayisi, 4);
+    await k.dersSil(api, d);
+    expect(await k.dersler(), isEmpty);
+    expect(k.bekleyenSayisi, 1, reason: 'yalnızca öğrenci kaydı kalır');
+    expect(s.cagrilar, isEmpty);
   });
 
-  test('bağlantı yoksa eski yönteme geçilmez, hata döner', () async {
-    final api = _BaglantisizApi();
-    expect(() => api.dersSilTumuyle(1), throwsA(isA<ApiException>()));
+  test('sunucudaki ders silmek internet ister; silinince oturum ve yoklamaları da gider', () async {
+    final dersId = s.dersVer('BSM301', 'İşletim');
+    s.ogrenciVer('1', 'Bir');
+    await k.senkronize(api);
+    final d = (await k.dersler()).single;
+    await k.oturumaYaz(d, (await k.ogrenci('1'))!, 1);
+    await k.senkronize(api);
+    expect(s.yoklamalar.length, 1);
+
+    api.baglantiYok = true;
+    await expectLater(k.dersSil(api, d), throwsA(isA<ApiException>().having((e) => e.baglanti, 'baglanti', isTrue)));
+    expect((await k.dersler()).length, 1, reason: 'sunucudan silinmeden telefondan silinmez');
+
+    api.baglantiYok = false;
+    expect(await k.dersSil(api, d), 1);
+    expect(s.dersler.containsKey(dersId), isFalse);
+    expect(s.oturumlar, isEmpty);
+    expect(await k.dersler(), isEmpty);
+    expect(await k.kayitlar(), isEmpty);
   });
 
-  test('yeni backend: öğrenci numarayla tek istekte silinir', () async {
-    final api = SahteSilmeApi(yeni: true);
-    expect(await api.ogrenciSilTumuyle(ali), isNull); // sayı bilinmiyor: ekran kendi sayısını gösterir
-    expect(api.cagrilar, ['ogrenci sil no']);
+  test('öğrenci silme: hoca için 403, yönetici siler; gönderilmemiş öğrenci internetsiz silinir', () async {
+    s.ogrenciVer('1', 'Bir');
+    await k.senkronize(api);
+    final o = (await k.ogrenci('1'))!;
+    await expectLater(k.ogrenciSil(api, o), throwsA(isA<ApiException>().having((e) => e.yasak, 'yasak', isTrue)));
+    expect(await k.ogrenci('1'), isNotNull);
+
+    await k.ogrenciSil(SahteApi(s, admin: true), o);
+    expect(s.ogrenciler, isEmpty);
+    expect(await k.ogrenci('1'), isNull);
+
+    api.baglantiYok = true;
+    final yerel = await k.ogrenciKaydet('2', 'İki', null);
+    await k.ogrenciGuncelle('2', adSoyad: 'İki yeni');
+    expect(k.bekleyenSayisi, 1, reason: 'güncelleme gönderilmemiş kayda eklendi');
+    await k.ogrenciSil(api, yerel);
+    expect(k.bekleyenSayisi, 0);
   });
 
-  test('eski backend: numarayla silme ucu yok → eski yöntem (yoklamalar, sonra id ile)', () async {
-    final api = SahteSilmeApi(yeni: false);
-    expect(await api.ogrenciSilTumuyle(ali), 2);
-    expect(api.cagrilar, ['ogrenci sil no', 'yoklama sil', 'yoklama sil', 'ogrenci sil id']);
+  test('ders başka hocaya geçince telefondan da kalkar; o dersin bekleyen yoklaması reddedilir, görünür kalır', () async {
+    final dersId = s.dersVer('BSM303', 'Devre');
+    s.ogrenciVer('1', 'Bir');
+    await k.senkronize(api);
+    await k.oturumaYaz((await k.dersler()).single, (await k.ogrenci('1'))!, 1);
+    s.dersler[dersId]!.hoca = 2; // yönetici dersi başka hocaya verdi
+    final r = await k.senkronize(api);
+    expect(r.hata, isNull, reason: r.ozet);
+    expect(await k.dersler(), isEmpty);
+    expect(k.bekleyenSayisi, 0);
+    expect(k.reddedilen.map((x) => x.tur), ['oturum_ac', 'yoklama']);
+    expect(k.reddedilen.last.aciklama, contains('BSM303'));
   });
-}
-
-class _BaglantisizApi extends SahteSilmeApi {
-  _BaglantisizApi() : super(yeni: true);
-  @override
-  Future<dynamic> dersSil(int dersId) async => throw ApiException('yok', baglanti: true);
 }

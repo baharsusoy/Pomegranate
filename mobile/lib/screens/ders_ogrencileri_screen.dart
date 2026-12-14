@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../kuyruk.dart';
@@ -5,8 +7,8 @@ import '../models/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/nar_widgets.dart';
 
-/// Ders · kayıtlı öğrenciler. Liste telefondan okunur; ekleme/çıkarma sunucu ister
-/// (POST /courses/{id}/students, DELETE /courses/{id}/students/{no}).
+/// Ders · kayıtlı öğrenciler. Liste telefondan okunur; ekleme/çıkarma internetsiz yapılır ve
+/// senkronda sunucuya gider (POST /courses/{id}/students, DELETE /courses/{id}/students/{no}).
 ///
 /// Derse öğrenci atanınca kiosk yalnızca bu öğrencilerle eşleştirir ve ders detayında
 /// "gelmeyenler" görünür. Hiç kimse atanmamışsa kiosk herkesle eşleştirmeye devam eder.
@@ -39,6 +41,7 @@ class _DersOgrencileriScreenState extends State<DersOgrencileriScreen> {
   }
 
   Future<void> _yukle() async {
+    if (!_kuyruk.acik) return;
     final k = await _kuyruk.dersOgrencileri(widget.ders.dersId);
     final h = await _kuyruk.ogrenciler();
     if (!mounted) return;
@@ -67,17 +70,16 @@ class _DersOgrencileriScreenState extends State<DersOgrencileriScreen> {
     String? hata;
     for (final o in secilen) {
       try {
-        await _kuyruk.derseEkle(api, widget.ders.dersId, o.ogrenciNo);
-        eklenen++;
+        if (await _kuyruk.derseEkle(widget.ders.dersId, o.ogrenciNo)) eklenen++;
       } catch (e) {
         hata = e.toString();
-        break; // sunucu yoksa kalanları denemenin anlamı yok
       }
     }
+    unawaited(_kuyruk.gonder(api).then((_) {}, onError: (_) {}));
     if (!mounted) return;
     setState(() => _mesgul = false);
     if (hata != null) {
-      hataGoster(context, eklenen > 0 ? '$eklenen öğrenci eklendi, gerisi eklenemedi: $hata' : 'Eklenemedi: $hata');
+      hataGoster(context, eklenen > 0 ? '$eklenen öğrenci eklendi, bazıları eklenemedi: $hata' : 'Eklenemedi: $hata');
     } else {
       bilgiGoster(context, '$eklenen öğrenci derse eklendi');
     }
@@ -90,7 +92,9 @@ class _DersOgrencileriScreenState extends State<DersOgrencileriScreen> {
     }
     if (!mounted) return;
     try {
-      await _kuyruk.derstenCikar(apiOf(context), widget.ders.dersId, o.ogrenciNo);
+      final api = apiOf(context);
+      await _kuyruk.derstenCikar(widget.ders.dersId, o.ogrenciNo);
+      unawaited(_kuyruk.gonder(api).then((_) {}, onError: (_) {}));
     } catch (e) {
       if (mounted) hataGoster(context, 'Çıkarılamadı: $e');
     }

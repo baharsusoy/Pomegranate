@@ -226,11 +226,14 @@ class _OgrenciKayitScreenState extends State<OgrenciKayitScreen> {
     final yuz = YuzVektoru(List.of(_vektorler));
     try {
       final api = apiOf(context);
-      // Kayıt sunucu ister (öğrenci numarasını sunucu verir); sonra telefona da yazılır.
-      final kaydedilen = _guncelleme
-          ? await api.ogrenciGuncelle(widget.mevcut!.ogrenciNo, yuz: yuz)
-          : await api.ogrenciKaydet(no, ad, yuz);
-      await YoklamaKuyrugu.instance.ogrenciKaydedildi(kaydedilen);
+      // Önce telefona yazılır (internet gerekmez); senkronda sunucuya gider.
+      final k = YoklamaKuyrugu.instance;
+      if (_guncelleme) {
+        await k.ogrenciGuncelle(widget.mevcut!.ogrenciNo, yuzVeri: yuz.toJsonString());
+      } else {
+        await k.ogrenciKaydet(no, ad, yuz.toJsonString());
+      }
+      unawaited(k.gonder(api).then((_) {}, onError: (_) {}));
       if (!mounted) return;
       bilgiGoster(context, _guncelleme ? 'Yüz verisi güncellendi: $ad' : 'Sisteme kaydedildi: $ad');
       Navigator.pop(context, true);

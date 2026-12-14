@@ -12,7 +12,9 @@ import 'rapor_screen.dart';
 enum _Gorunum { bugun, tarih, tumu }
 
 /// 2 · Ders detayı — yoklama listeleri telefondaki veritabanından okunur.
-/// Kayıt silme (DELETE /attendance/{yoklamaId}) ve ders silme (DELETE /courses/{id}) sunucu ister.
+/// Kayıt silme internetsiz yapılır (sunucuya senkronda gider). Ders silme sunucu ister: bağlı bütün
+/// oturum ve yoklamalar sunucudan da silinir, geri alınamaz (telefonda oluşturulup gönderilmemiş
+/// ders internetsiz silinir).
 class DersDetayScreen extends StatefulWidget {
   const DersDetayScreen({super.key, required this.ders});
 
@@ -46,6 +48,7 @@ class _DersDetayScreenState extends State<DersDetayScreen> {
 
   /// Sadece telefondaki veritabanından okur (sunucudaki geçmiş + telefonda bekleyenler).
   Future<void> _yukle() async {
+    if (!_kuyruk.acik) return;
     final id = widget.ders.dersId;
     final l = switch (_gorunum) {
       _Gorunum.bugun => await _kuyruk.kayitlar(dersId: id, gun: DateTime.now()),
@@ -77,11 +80,12 @@ class _DersDetayScreenState extends State<DersDetayScreen> {
   }
 
   Future<void> _kayitSil(YoklamaKaydi k) async {
-    if (!await onayla(context, 'Kaydı sil', '${k.adSoyad} için ${tarihOrta(k.tarih)} yoklaması silinsin mi?')) return;
+    final oturumlar = k.oturumlar.length > 1 ? ' (${k.oturumlar.join(', ')})' : '';
+    if (!await onayla(context, 'Kaydı sil', '${k.adSoyad} için ${tarihOrta(k.tarih)} yoklaması$oturumlar silinsin mi?')) return;
     if (!mounted) return;
     try {
-      // Sunucudaki kayıt sunucudan da silinir (sunucu gerekir); telefonda bekleyen kayıt sadece telefondan.
-      await _kuyruk.kayitSil(apiOf(context), k);
+      // Telefondan hemen silinir; sunucudaki kayıt için silme işlemi sıraya girer.
+      await _kuyruk.kayitSil(k);
     } catch (e) {
       if (mounted) hataGoster(context, e);
     }
@@ -97,14 +101,12 @@ class _DersDetayScreenState extends State<DersDetayScreen> {
     }
     if (!mounted) return;
     try {
-      // Yeni backend tek istekte siler; eski backend reddederse önce yoklamalar, sonra ders.
-      final n = await apiOf(context).dersSilTumuyle(widget.ders.dersId);
-      await _kuyruk.dersSilindi(widget.ders.dersId);
+      final n = await _kuyruk.dersSil(apiOf(context), widget.ders);
       if (!mounted) return;
-      bilgiGoster(context, '${widget.ders.dersKodu} silindi ($n yoklama kaydıyla birlikte)');
+      bilgiGoster(context, '${widget.ders.dersKodu} silindi${n > 0 ? ' ($n yoklama kaydıyla birlikte)' : ''}');
       Navigator.pop(context);
     } catch (e) {
-      if (mounted) hataGoster(context, 'Ders silinemedi: $e');
+      if (mounted) hataGoster(context, cevrimiciHata(e, 'Ders silmek'));
     }
   }
 
@@ -264,7 +266,11 @@ class _DersDetayScreenState extends State<DersDetayScreen> {
                                     Text(k.adSoyad, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: c.text)),
                                     const SizedBox(height: 2),
                                     Text(
-                                      _gorunum == _Gorunum.tumu ? '${k.ogrenciNo} · ${tarihOrta(k.tarih)}' : k.ogrenciNo,
+                                      [
+                                        k.ogrenciNo,
+                                        if (_gorunum == _Gorunum.tumu) tarihOrta(k.tarih),
+                                        if (k.oturumlar.isNotEmpty) k.oturumlar.join(', '),
+                                      ].join(' · '),
                                       style: NarText.mono(12, color: c.muted),
                                     ),
                                   ]),

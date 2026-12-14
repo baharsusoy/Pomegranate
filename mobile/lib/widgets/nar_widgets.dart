@@ -1,11 +1,18 @@
 import 'package:flutter/material.dart';
 
 import '../api/api_client.dart';
+import '../auth/hesap.dart';
 import '../kuyruk.dart';
+import '../screens/giris_screen.dart';
 import '../settings.dart';
 import '../theme/app_theme.dart';
 
-ApiClient apiOf(BuildContext context) => ApiClient(AppScope.read(context).backendUrl);
+/// Sunucu istemcisi: ayarlardaki adres + giriş yapan hocanın token'ı. 401 gelirse token silinir.
+ApiClient apiOf(BuildContext context) => ApiClient(
+      AppScope.read(context).backendUrl,
+      token: Hesap.instance.token,
+      yetkisizken: Hesap.instance.tokenGecersiz,
+    );
 
 void hataGoster(BuildContext context, Object e) {
   if (!context.mounted) return;
@@ -17,11 +24,26 @@ void bilgiGoster(BuildContext context, String m) {
   ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
 }
 
-/// Tek tuş sync + sonucu alt çubukta göster.
+/// Tek tuş senkron + sonucu alt çubukta göster. Token yoksa/dolmuşsa giriş ekranını açar.
 Future<SyncRaporu> senkronizeEt(BuildContext context) async {
+  if (!Hesap.instance.tokenGecerli) {
+    final girdi = await tekrarGirisYap(context);
+    if (!girdi || !context.mounted) {
+      return SyncRaporu(hata: 'Senkron için tekrar giriş yapın', girisGerekli: true);
+    }
+  }
   final r = await YoklamaKuyrugu.instance.senkronize(apiOf(context));
   if (context.mounted) bilgiGoster(context, r.ozet);
   return r;
+}
+
+/// İnternet gerektiren bir işlem bağlantı yüzünden yapılamadıysa anlaşılır mesaj.
+String cevrimiciHata(Object e, String islem) {
+  if (e is ApiException) {
+    if (e.baglanti) return '$islem için sunucuya bağlantı gerekiyor';
+    if (e.yetkisiz) return '$islem için tekrar giriş yapın';
+  }
+  return '$islem yapılamadı: $e';
 }
 
 Future<bool> onayla(BuildContext context, String baslik, String metin, {String evet = 'Sil'}) async {
